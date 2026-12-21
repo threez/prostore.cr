@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
+### Added
+
+- `adapter:` option on `Connection.open`, `Prostore.connect` and `Prostore.setup` (`:sqlite`,
+  `:sqlite_service`, `:postgres`) to choose the SQL dialect when the URL scheme does not say (a custom
+  crystal-db driver).
+- `Adapter::SQLite::ServiceAdapter` (`adapter: :sqlite_service`): SQLite behind the freebsd.cr SQLite service
+  (`freebsd-sqlite` crystal-db driver). `Prostore::Model` CRUD works through the service, also in a Capsicum
+  sandbox; no `PRAGMA` per connection, row ids from the exec result, introspection and backup raise a clear error.
+
 ## [0.5.3] - 2026-12-21
 
 ### Fixed

@@ -20,8 +20,8 @@ module Prostore
   # connection is supplied. Set once at app boot via `Prostore.connect(url)`.
   @@default_connection : Connection? = nil
 
-  def self.connect(url : String) : Connection
-    @@default_connection = Connection.open(url)
+  def self.connect(url : String, adapter : Symbol? = nil) : Connection
+    @@default_connection = Connection.open(url, adapter)
   end
 
   def self.default_connection=(conn : Connection?)
