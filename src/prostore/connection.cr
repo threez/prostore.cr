@@ -2,6 +2,7 @@ require "db"
 require "uri"
 require "http/params"
 require "./adapter/sqlite/adapter"
+require "./adapter/sqlite/service_adapter"
 require "./adapter/postgres/adapter"
 
 module Prostore
@@ -19,10 +20,14 @@ module Prostore
     getter adapter : Adapter::Base
     getter url : String
 
-    def self.open(url : String) : Connection
+    # *adapter* names the SQL dialect explicitly, for a URL whose scheme is not
+    # `sqlite3:`/`postgres:` (a custom crystal-db driver): `:sqlite`,
+    # `:sqlite_service` (SQLite behind the freebsd.cr service, see the README)
+    # or `:postgres`. By default it follows the URL scheme.
+    def self.open(url : String, adapter name : Symbol? = nil) : Connection
       url = absolute_sqlite_url(url)
       db = DB.open(url)
-      adapter = create_adapter(db, url)
+      adapter = name ? explicit_adapter(db, url, name) : create_adapter(db, url)
       db.setup_connection { |conn| adapter.session_setup(conn) }
       new(db, adapter, url)
     end
@@ -96,6 +101,17 @@ module Prostore
       rebuilt = "sqlite3://" + URI.encode_path(absolute).gsub("+", "%2B")
       rebuilt += "?#{uri.query}" if uri.query
       rebuilt
+    end
+
+    private def self.explicit_adapter(db : DB::Database, url : String, name : Symbol) : Adapter::Base
+      case name
+      when :sqlite         then Adapter::SQLite::Adapter.new(db, extract_sqlite_pragmas(url))
+      when :sqlite_service then Adapter::SQLite::ServiceAdapter.new(db)
+      when :postgres       then Adapter::Postgres::Adapter.new(db, url)
+      else
+        db.close
+        raise Prostore::Error.new("Unknown adapter #{name.inspect} (use :sqlite, :sqlite_service or :postgres)")
+      end
     end
 
     private def self.create_adapter(db : DB::Database, url : String) : Adapter::Base

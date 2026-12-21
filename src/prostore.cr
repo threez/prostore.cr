@@ -63,8 +63,8 @@ module Prostore
   # Returns the connection so the caller can close it on shutdown.
   # Prefer this over separate `migrate(url)` + `connect(url)` for
   # `sqlite3::memory:` databases.
-  def self.setup(url : String, models : Array(Prostore::Model.class) = Prostore.models) : Connection
-    conn = Connection.open(url)
+  def self.setup(url : String, models : Array(Prostore::Model.class) = Prostore.models, adapter : Symbol? = nil) : Connection
+    conn = Connection.open(url, adapter)
     Migration::Runner.migrate(conn, models)
     @@default_connection = conn
     conn

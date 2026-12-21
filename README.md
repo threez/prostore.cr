@@ -1088,8 +1088,33 @@ config.statements = {"count" => FreeBSD::Services::Sqlite::Statement.read("SELEC
 # ... then serve it, see the service README
 ```
 
-Clients of the service use its named statements (or ad-hoc SQL if enabled);
-`Prostore::Model` queries are not routed through the service.
+Clients of the service can use its named statements, or `Prostore::Model`
+through the freebsd.cr crystal-db driver (`freebsd/services/sqlite/db`, driver
+`freebsd-sqlite`). The URL scheme is not `sqlite3:`, so name the dialect with
+`adapter: :sqlite_service`:
+
+```crystal
+require "freebsd/services/sqlite/db"
+require "prostore"
+
+# how to reach the service: a new connected SOCK_SEQPACKET socket per pooled connection
+FreeBSD::Services::Sqlite::Driver.register("app") { UNIXSocket.new("/var/run/app-db.sock", Socket::Type::SEQPACKET) }
+
+Prostore.connect("freebsd-sqlite://app?local=app&max_pool_size=4", adapter: :sqlite_service)
+note = Note.new
+note.body = "hello"
+note.save
+Note.find(1_i64)
+```
+
+The service must enable ad-hoc SQL for the model tables (`config.adhoc =
+Svc::AdHoc.new(tables: [...], writable: [...])`); the authorizer still applies.
+`:sqlite_service` skips the per-connection `PRAGMA`s (the service sets WAL and
+foreign keys itself), takes new row ids from the exec result, and has no schema
+introspection or `Prostore::Backup` (both need `PRAGMA`/`VACUUM`). Migrate in
+the service process as above, then use models for CRUD. `adapter:` is also
+accepted by `Prostore.setup` and `Connection.open`; the values are `:sqlite`,
+`:sqlite_service` and `:postgres`.
 
 **Relative paths.** SQLite resolves a relative name with `getcwd(2)`, which is
 forbidden in capability mode, and the pool opens connections lazily, so a
