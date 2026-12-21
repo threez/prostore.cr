@@ -20,6 +20,7 @@ module Prostore
     getter url : String
 
     def self.open(url : String) : Connection
+      url = absolute_sqlite_url(url)
       db = DB.open(url)
       adapter = create_adapter(db, url)
       db.setup_connection { |conn| adapter.session_setup(conn) }
@@ -67,6 +68,34 @@ module Prostore
 
     def transaction(& : DB::Transaction -> T) forall T
       @db.transaction { |tx| yield tx }
+    end
+
+    # A SQLite URL whose file path is relative (`sqlite3://app.db`), with the
+    # path made absolute against the current directory; every other URL is
+    # returned unchanged (absolute paths, `:memory:`, PostgreSQL).
+    #
+    # The pool opens connections lazily, long after `open` returns. A relative
+    # name is resolved by SQLite with `getcwd(2)` on every one of them, and
+    # that fails when the process has entered a Capsicum sandbox in between
+    # (`cap_enter`): the first connection worked, the one the pool opens under
+    # load does not. Resolving the path once, here, makes both work. A process
+    # that is already in capability mode must pass an absolute path.
+    def self.absolute_sqlite_url(url : String) : String
+      return url unless url.starts_with?("sqlite3:")
+      uri = URI.parse(url)
+      return url if uri.opaque?
+      name = URI.decode_www_form((uri.hostname || "") + uri.path)
+      return url if name.empty? || name.starts_with?('/') || name.starts_with?(':') || name.starts_with?("file:")
+      absolute = begin
+        File.expand_path(name)
+      rescue ex : File::Error
+        raise Prostore::Error.new(
+          "SQLite path `#{name}` is relative and the current directory is not available (capability mode?): " \
+          "use an absolute path, e.g. sqlite3:///var/db/app.db (#{ex.message})")
+      end
+      rebuilt = "sqlite3://" + URI.encode_path(absolute).gsub("+", "%2B")
+      rebuilt += "?#{uri.query}" if uri.query
+      rebuilt
     end
 
     private def self.create_adapter(db : DB::Database, url : String) : Adapter::Base

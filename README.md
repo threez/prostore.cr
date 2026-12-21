@@ -1043,6 +1043,62 @@ conn = Prostore.setup(url, [User, Post] of Prostore::Model.class)
 # conn is now both migrated and set as default_connection
 ```
 
+### Capsicum sandbox (FreeBSD)
+
+A process that has entered Capsicum capability mode (`cap_enter`) can no
+longer `open(2)` paths, which is how SQLite opens its database and, in WAL mode,
+the `-wal` and `-shm` files it creates after the first transaction. The
+[freebsd.cr](https://github.com/threez/freebsd.cr) shard solves that in two
+ways, and prostore works with both. Neither needs anything from prostore but an
+**absolute database path**.
+
+**1. In the sandboxed process** (`freebsd/capsicum/integrate/sqlite`). Register
+the database directory *before* `cap_enter`; SQLite then opens its files
+beneath that directory descriptor:
+
+```crystal
+require "freebsd/capsicum"
+require "freebsd/capsicum/integrate/sqlite"
+require "prostore"
+
+FreeBSD::Capsicum.register_sqlite_dir("/var/db/app")  # before cap_enter
+FreeBSD::Capsicum.sandbox!
+
+Prostore.setup("sqlite3:///var/db/app/app.db?journal_mode=wal&busy_timeout=5000")
+```
+
+Migrations (including table rebuilds), CRUD, pooled connections and
+`Prostore::Backup.run` work in capability mode. The backup destination must be
+inside the registered directory.
+
+**2. In a service process** (`freebsd/services/sqlite`). The database lives in
+its own confined process and clients speak an nvlist API; they never run SQL
+the operator did not allow, and `PRAGMA`, `ATTACH` and `VACUUM` are never
+allowed. Prostore's migration runner needs `PRAGMA` and `sqlite_master`, so run
+it **in the service process** before it starts serving, with method 1, and let
+the service serve the same file:
+
+```crystal
+dir = FreeBSD::Capsicum.register_sqlite_dir("/var/db/app")
+FreeBSD::Capsicum.sandbox!
+Prostore.migrate("sqlite3:///var/db/app/app.db?journal_mode=wal&busy_timeout=5000")
+
+config = FreeBSD::Services::Sqlite::Config.new(dir, "app.db")
+config.statements = {"count" => FreeBSD::Services::Sqlite::Statement.read("SELECT count(*) FROM notes")}
+# ... then serve it, see the service README
+```
+
+Clients of the service use its named statements (or ad-hoc SQL if enabled);
+`Prostore::Model` queries are not routed through the service.
+
+**Relative paths.** SQLite resolves a relative name with `getcwd(2)`, which is
+forbidden in capability mode, and the pool opens connections lazily, so a
+relative URL set up before `cap_enter` used to fail later with an empty
+`DB::ConnectionRefused`. `Connection.open` now turns a relative path into an
+absolute one when it opens (`Connection.absolute_sqlite_url`). Inside the
+sandbox, pass an absolute path: a relative one raises a `Prostore::Error` that
+says so.
+
 ---
 
 ## Backup

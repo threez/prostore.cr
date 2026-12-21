@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-21
+
+### Fixed
+
+- A relative SQLite path (`sqlite3://app.db`) is made absolute when the
+  connection is opened. SQLite resolves a relative name with `getcwd(2)` on
+  every connection, and the pool opens connections lazily: in a process that
+  entered a Capsicum sandbox (`cap_enter`) after `Prostore.setup`, the first
+  connection worked and the ones opened later failed with an empty
+  `DB::ConnectionRefused`. The path is also resolved correctly when the
+  working directory changes after opening.
+- Opening a relative path while already in capability mode raises a
+  `Prostore::Error` that asks for an absolute path, instead of an empty
+  `DB::ConnectionRefused`.
+
+### Added
+
+- `Prostore::Connection.absolute_sqlite_url(url)`: the URL rewrite above
+  (absolute paths, `:memory:` and PostgreSQL URLs are returned unchanged).
+- README section "Capsicum sandbox (FreeBSD)": using prostore with the
+  in-process SQLite VFS and with the SQLite service process of freebsd.cr.
+
 ## [0.5.1] - 2026-10-11
 
 ### Changed
