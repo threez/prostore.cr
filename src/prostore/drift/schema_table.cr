@@ -101,21 +101,34 @@ module Prostore
 
       def all(adapter : Prostore::Adapter::Base,
               executor : Prostore::Adapter::Base::Executor) : Array(Row)
-        rows = [] of Row
-        executor.query_each(
-          "SELECT #{SELECT_LIST} FROM " \
-          "#{adapter.quote_ident(Migration::Bookkeeping::SCHEMA_TABLE)} " \
-          "ORDER BY table_name, kind, tag"
-        ) do |rs|
-          rows << read_row(rs)
-        end
-        rows
+        select_rows(adapter, executor, "", [] of ::DB::Any)
       end
 
       def for_table(adapter : Prostore::Adapter::Base,
                     executor : Prostore::Adapter::Base::Executor,
                     table : String) : Array(Row)
-        all(adapter, executor).select { |row| row.table_name == table }
+        select_rows(adapter, executor, "WHERE table_name = #{adapter.placeholder(1)} ", [table.as(::DB::Any)])
+      end
+
+      def find(adapter : Prostore::Adapter::Base,
+               executor : Prostore::Adapter::Base::Executor,
+               table : String, kind : String, tag : Int32) : Row?
+        condition = "WHERE table_name = #{adapter.placeholder(1)} AND kind = #{adapter.placeholder(2)} " \
+                    "AND tag = #{adapter.placeholder(3)} "
+        args = [table, kind, tag] of ::DB::Any
+        select_rows(adapter, executor, condition, args).first?
+      end
+
+      private def select_rows(adapter, executor, condition : String, args : Array(::DB::Any)) : Array(Row)
+        rows = [] of Row
+        executor.query_each(
+          "SELECT #{SELECT_LIST} FROM " \
+          "#{adapter.quote_ident(Migration::Bookkeeping::SCHEMA_TABLE)} " \
+          "#{condition}ORDER BY table_name, kind, tag", args: args
+        ) do |rs|
+          rows << read_row(rs)
+        end
+        rows
       end
 
       # ---- write ------------------------------------------------------------
@@ -268,7 +281,8 @@ module Prostore
                  row : Row) : Nil
         cols = COLUMNS
         placeholders = (1..cols.size).map { |i| adapter.placeholder(i) }.join(", ")
-        assignments = cols[4..].map { |col| "#{col} = excluded.#{col}" }.join(", ")
+        # Everything after the key (table_name, kind, tag).
+        assignments = cols[3..].map { |col| "#{col} = excluded.#{col}" }.join(", ")
 
         sql = <<-SQL
           INSERT INTO #{adapter.quote_ident(Migration::Bookkeeping::SCHEMA_TABLE)}

@@ -1,3 +1,5 @@
+require "./identifier"
+
 module Prostore
   module Schema
     # A column declaration captured from a `field` macro call (ADR-0002, 0004,
@@ -40,7 +42,7 @@ module Prostore
       # both the CREATE TABLE renderer and the `AlterEnumMembers` step so
       # the constraint can be located and replaced at migration time.
       def enum_check_constraint_name(table : String) : String
-        "#{table}_#{name}_enum_chk"
+        Identifier.shorten("#{table}_#{name}", "_enum_chk")
       end
     end
   end

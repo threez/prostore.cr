@@ -168,6 +168,11 @@ module Prostore
       # PostgreSQL exposes `ILIKE` for the same purpose.
       abstract def like_operator : String
 
+      # A column that orders the rows of a table without a primary key, if there
+      # is one.
+      def row_position : String?
+      end
+
       # What to write for OFFSET without LIMIT, if the database needs a LIMIT.
       def unlimited_clause : String?
       end

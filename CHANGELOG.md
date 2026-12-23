@@ -14,9 +14,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Index and constraint names of more than 63 bytes are shortened to their beginning and a hash. The first
+  migration after upgrading renames such indexes; on SQLite this builds them again.
 - Drift detection checks foreign keys. A dropped or renamed one is created again, which fails if rows violate it. A
   changed one raises `DriftError`. Such changes were ignored before, so the first migration after upgrading may find
   earlier ones.
+
+### Fixed
+
+- PostgreSQL cuts names after 63 bytes. An index with a longer name caused a new migration on every start, a second index
+  with the same first 63 bytes was never created, and adding members to an enum column could fail. The next
+  migration repairs existing databases; creating a missing unique index fails if there are duplicates.
+- An index that was dropped in the database and renamed in the model is created under its new name.
+- The TUI shows rows in the order of the primary key. Without an order, pages could repeat or skip rows.
 
 ## [0.7.0] - 2026-12-23
 

@@ -691,8 +691,7 @@ module Prostore
       end
 
       private def single_row(executor, adapter, table : String, kind : String, tag : Int32) : Drift::SchemaTable::Row
-        rows = Drift::SchemaTable.all(adapter, executor)
-        rows.find { |row| row.table_name == table && row.kind == kind && row.tag == tag } ||
+        Drift::SchemaTable.find(adapter, executor, table, kind, tag) ||
           raise Prostore::MigrationError.new("Bookkeeping row missing for #{table}/#{kind}/tag=#{tag}")
       end
 

@@ -143,7 +143,7 @@ module Prostore
         # one as well.
         def constraint?(executor : Prostore::Adapter::Base::Executor, table : String, name : String) : Bool
           executor.scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = #{TABLE_OID} AND conname = $2)",
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = #{TABLE_OID} AND conname = $2::text::name)",
             table, name).as(Bool)
         end
 
@@ -159,7 +159,9 @@ module Prostore
             SQL
             names << rs.read(String)
           end
-          names.select(&.ends_with?("_enum_chk"))
+          names.select do |name|
+            name.ends_with?("_enum_chk") || Schema::Identifier.cut?("#{table}_#{column}_enum_chk", name)
+          end
         end
 
         # Whether a failed CREATE INDEX CONCURRENTLY left this index behind.
@@ -169,7 +171,7 @@ module Prostore
               SELECT 1 FROM pg_index i
               JOIN pg_class c ON c.oid = i.indexrelid
               JOIN pg_namespace n ON n.oid = c.relnamespace
-              WHERE c.relname = $1 AND n.nspname = current_schema() AND NOT i.indisvalid
+              WHERE c.relname = $1::text::name AND n.nspname = current_schema() AND NOT i.indisvalid
             )
             SQL
         end

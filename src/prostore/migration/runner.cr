@@ -260,7 +260,29 @@ module Prostore
         repairs = drift_report.ops.reject do |op|
           op.is_a?(Diff::Operation::AddForeignKey) && removed.includes?({op.table_name, op.foreign_key.tag})
         end
+        create_with_new_name(repairs, changes)
         repairs + changes
+      end
+
+      # An index that is missing in the database and has a new name in the model
+      # cannot be renamed. Create it at the point where its new name is free.
+      private def create_with_new_name(repairs : Array(Diff::Operation::Any),
+                                       changes : Array(Diff::Operation::Any)) : Nil
+        repairs.reject! do |repair|
+          next false unless repair.is_a?(Diff::Operation::AddIndex)
+          index = repair.index
+          rename = ->(op : Diff::Operation::Any) {
+            op.is_a?(Diff::Operation::RenameIndex) && op.table_name == repair.table_name && op.tag == index.tag
+          }
+          position = changes.rindex(&rename)
+          next false if position.nil?
+
+          final = changes[position].as(Diff::Operation::RenameIndex)
+          changes[position] = Diff::Operation::AddIndex.new(repair.table_name, index.copy_with(name: final.to_name))
+          # With swapped names there is a rename to a temporary name as well.
+          changes.reject!(&rename)
+          true
+        end
       end
 
       # ---- execution -------------------------------------------------------

@@ -262,7 +262,7 @@ module Prostore
                 {% for i in @type.constant("INDEXES") %}
                   ::Prostore::Schema::Index.new(
                     tag: {{ i[:tag] }},
-                    name: {{ i[:name] }},
+                    name: ::Prostore::Schema::Identifier.shorten({{ i[:name] }}),
                     columns: [{% for c in i[:columns] %}{{ c.id.stringify }},{% end %}] of ::String,
                     unique: {{ i[:unique] }},
                     where_sql: {{ i[:where_sql] }},
@@ -276,7 +276,7 @@ module Prostore
                 {% for fk in @type.constant("FOREIGN_KEYS") %}
                   ::Prostore::Schema::ForeignKey.new(
                     tag: {{ fk[:tag] }},
-                    name: {{ fk[:name] }},
+                    name: ::Prostore::Schema::Identifier.shorten({{ fk[:name] }}),
                     columns: [{% for c in fk[:columns] %}{{ c.id.stringify }},{% end %}] of ::String,
                     references_table: {{ fk[:references] }}.prostore_table_name,
                     references_columns: [{% for c in fk[:references_columns] %}{{ c.id.stringify }},{% end %}] of ::String,
