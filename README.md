@@ -577,16 +577,16 @@ Chain only when one of the predicates can't live in kwargs (e.g., `Q.gt`, `Q.any
 #### Ordering
 
 ```crystal
-User.order_by(:email)               # ASC
-User.order_by(:score, desc: true)   # DESC
-User.order_by(:tenant_id).order_by(:score, desc: true)  # multiple
+User.all.order_by(:email)               # ASC
+User.all.order_by(:score, desc: true)   # DESC
+User.all.order_by(:tenant_id).order_by(:score, desc: true)  # multiple
 ```
 
 #### Paging
 
 ```crystal
-User.limit(10)
-User.offset(20).limit(10)
+User.all.limit(10)
+User.all.offset(20).limit(10)
 ```
 
 #### Column projection
@@ -636,6 +636,7 @@ Ranking and stop words differ between SQLite and PostgreSQL.
 
 - `to_a` *(`Array(T)`)* — execute and return all rows
 - `each { |row| }` *(`Nil`)* — stream rows without building an array
+- `find_each(batch_size: 1000) { |row| }` *(`Nil`)* — read all rows in batches, by primary key
 - `first` *(`T?`)* — first row or nil
 - `first!` *(`T`)* — first row, raises if none
 - `count` *(`Int64`)* — number of rows, within `limit` and `offset` if set
@@ -645,6 +646,10 @@ Ranking and stop words differ between SQLite and PostgreSQL.
 - `sum(:total, as: Int64)` *(`Int64`)* — 0 if there are no values
 - `avg(:total)` *(`Float64?`)*
 - `min(:total, as: Int64)`, `max(:total, as: Int64)` *(`Int64?`)*
+
+Use `find_each` to go through large tables, especially if the block writes: it needs no
+connection while the block runs, and only one batch is in memory, also inside a
+transaction. It cannot be combined with `order_by`, `limit` and `offset`.
 
 `as:` is the type to return. In `pluck`, a nullable field needs a nilable type such as
 `as: String?`. All of them respect conditions, joins, `limit` and `offset`.
@@ -931,8 +936,8 @@ field 2, :handle, String   # was :email; tag 2 unchanged
 
 One step: `ALTER TABLE users RENAME COLUMN email TO handle`. Data is preserved.
 Indexes and foreign keys on the field follow; use the new name in their declarations and
-keep their tags. A search index and the condition of a partial index are the exceptions:
-reserve the tag and declare the index with a new one.
+keep their tags. The condition of a partial index is the exception: reserve the tag and
+declare the index with a new one. SQLite builds a search index again.
 
 ### Remove a field
 
@@ -1143,7 +1148,11 @@ which can be rolled back on its own.
 - Models take part if `conn` is `Prostore.default_connection`.
 - Fibers started in the block, and calls on `conn.db`, are not part of it.
 - A rollback does not reset records in memory. Load them again before you save them.
-- `each` on a query loads all rows first. With `conn.query_each`, do not run other
+- If the block reads before it writes, use `conn.transaction(immediate: true)` on SQLite.
+  It waits for the write lock at the start, up to the `busy_timeout`. Without it, the
+  first write fails with "database is locked" if another connection is writing,
+  whatever the timeout. It has no effect on PostgreSQL.
+- `each` on a query loads all rows first; `find_each` loads one batch at a time. With `conn.query_each`, do not run other
   statements in the block.
 
 ### PostgreSQL schemas
@@ -1188,7 +1197,8 @@ Prostore.setup("sqlite3://app.db?journal_mode=wal&synchronous=normal&busy_timeou
 
 - `journal_mode=wal` — readers never block the writer; the writer never blocks readers
 - `synchronous=normal` — safe with WAL (checkpoints are still fsync'd); faster than `full`
-- `busy_timeout=5000` — writer retries for up to 5 s on lock contention instead of failing immediately
+- `busy_timeout=5000` — writer retries for up to 5 s on lock contention instead of failing immediately.
+  Transactions that read first also need `immediate: true`, see [Transactions](#transactions)
 
 Increase `max_pool_size` (via URL) to allow Crystal fibers to hold multiple
 concurrent reader connections:

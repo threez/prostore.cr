@@ -118,6 +118,11 @@ module Prostore
         conn.transaction { |tx| yield tx.connection }
       end
 
+      # Called at the start of a transaction that will write. Databases that lock
+      # rows have nothing to do.
+      def lock_for_writing(conn : DB::Connection) : Nil
+      end
+
       # Take the lock for `exclusive_transaction`, inside its transaction.
       protected def lock_exclusively(conn : DB::Connection) : Nil
       end

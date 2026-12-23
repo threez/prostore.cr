@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `find_each` on queries reads all rows in batches by primary key, also inside a transaction.
+- `conn.transaction(immediate: true)` takes the write lock of SQLite at the start. Use it for transactions that read
+  before they write: they could fail with "database is locked", regardless of `busy_timeout`.
+
+### Changed
+
+- Records need less memory: 184 instead of 224 bytes with six simple fields.
+
+### Fixed
+
+- A field that is part of a search index can be renamed without a new tag. On SQLite the index is built again.
+- On SQLite, renaming the primary key of a table with a search index broke the index.
+
 ## [0.9.0] - 2026-12-23
 
 ### Changed

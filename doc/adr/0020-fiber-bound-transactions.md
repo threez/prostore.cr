@@ -25,6 +25,11 @@ connection of the transaction: `save`, `destroy`, queries, and `exec`, `scalar`,
   raising.
 - `Builder#each` reads all rows before it calls the block, because the block
   uses the same connection. Outside a transaction it still streams.
+- `transaction(immediate: true)` takes the write lock of SQLite at the start. A
+  transaction that has read cannot wait for the lock, because its data could be
+  outdated by then; SQLite reports "database is locked" at once. It is not the
+  default, because it also makes transactions that only read wait for each other.
+  A nested transaction can use it only if the outermost one does.
 - Migrating inside a transaction raises. Migration steps commit one by one
   (ADR-0009).
 

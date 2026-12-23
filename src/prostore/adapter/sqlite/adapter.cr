@@ -102,6 +102,18 @@ module Prostore
           end
         end
 
+        # crystal-db has already run `BEGIN`, so start again with the lock. If that
+        # fails, leave a transaction that crystal-db can roll back.
+        def lock_for_writing(conn : DB::Connection) : Nil
+          exec_control(conn, "COMMIT")
+          begin
+            exec_control(conn, "BEGIN IMMEDIATE")
+          rescue ex
+            exec_control(conn, "BEGIN")
+            raise ex
+          end
+        end
+
         # The driver keeps every statement, and would raise the error of a failed
         # one (such as "database is locked") again when the connection is closed.
         # Resetting the statement clears it.

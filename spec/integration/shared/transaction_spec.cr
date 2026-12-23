@@ -102,6 +102,34 @@ BACKENDS.each do |backend|
       end
     end
 
+    it "commits, rolls back and nests with immediate" do
+      with_accounts(backend) do |conn|
+        conn.transaction(immediate: true) do
+          tx_account("a")
+          conn.transaction(immediate: true) { tx_account("inner") }
+          conn.transaction { tx_account("plain") }
+        end.should_not be_nil
+        expect_raises(Exception, "boom") do
+          conn.transaction(immediate: true) do
+            tx_account("undone")
+            raise "boom"
+          end
+        end
+        tx_names.should eq(["a", "inner", "plain"])
+
+        # The lock belongs to the outermost transaction.
+        conn.transaction do
+          expect_raises(Prostore::Error, /cannot be immediate/) { conn.transaction(immediate: true) { } }
+          tx_account("still open")
+        end
+        conn.transaction(immediate: true) do |tx|
+          tx.commit
+          conn.transaction { tx_account("later") }
+        end
+        tx_names.last(2).should eq(["still open", "later"])
+      end
+    end
+
     it "handles tx.rollback and tx.commit inside the block" do
       with_accounts(backend) do |conn|
         conn.transaction do |tx|

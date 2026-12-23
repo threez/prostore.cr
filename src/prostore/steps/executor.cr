@@ -235,6 +235,7 @@ module Prostore
       end
 
       private def run_rename_column(adapter, executor, step : Kind::RenameColumn) : Nil
+        search_tags = drop_search_indexes(adapter, executor, step)
         executor.exec(
           "ALTER TABLE #{adapter.quote_ident(step.table_name)} " \
           "RENAME COLUMN #{adapter.quote_ident(step.from_name)} TO #{adapter.quote_ident(step.to_name)}"
@@ -250,7 +251,26 @@ module Prostore
         )
         rename_in_foreign_keys(adapter, executor, step)
         rename_in_indexes(adapter, executor, step)
+        search_tags.each do |tag|
+          row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_INDEX, tag)
+          adapter.create_index(executor, step.table_name, row.to_index)
+        end
         rename_enum_check(adapter, executor, step) if adapter.is_a?(Prostore::Adapter::Postgres::Adapter)
+      end
+
+      # The full-text table of SQLite refers to the columns and the primary key by
+      # name and does not follow a rename, so it has to be built again. Returns the
+      # tags of the dropped indexes.
+      private def drop_search_indexes(adapter, executor, step : Kind::RenameColumn) : Array(Int32)
+        return [] of Int32 unless adapter.is_a?(Prostore::Adapter::SQLite::Adapter)
+        rows = Drift::SchemaTable.for_table(adapter, executor, step.table_name)
+        primary = rows.any? { |row| row.kind == Drift::SchemaTable::KIND_COLUMN && row.tag == step.tag && row.primary }
+        rows.compact_map do |row|
+          next unless row.kind == Drift::SchemaTable::KIND_INDEX && (index = row.to_index).search?
+          next unless primary || index.columns.includes?(step.from_name)
+          adapter.drop_index(executor, index)
+          row.tag
+        end
       end
 
       # Foreign keys follow a renamed column in the database; do the same in
