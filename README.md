@@ -1071,12 +1071,36 @@ conn.scalar("SELECT COUNT(*) FROM users")
 conn.query_one("SELECT * FROM users WHERE id = ?", 1_i64) { |rs| … }
 conn.query_one?("SELECT …", id, as: String)  # nil-safe
 conn.query_each("SELECT * FROM …") { |rs| … }
-conn.transaction { |tx| … }
+conn.transaction { … }                 # see Transactions
 conn.with_connection { |db_conn| … }   # pins all DDL to one connection
 conn.db                                # DB::Database (full crystal-db API)
 conn.adapter                           # Prostore::Adapter::Base
 conn.close
 ```
+
+### Transactions
+
+```crystal
+conn = Prostore.default_connection
+
+conn.transaction do
+  from.balance -= 10
+  from.save
+  to.balance += 10
+  to.save
+end
+```
+
+Everything the fiber does through `conn` in the block takes part: `save`, `destroy`,
+queries and raw SQL (ADR-0020). An exception rolls back and is raised again; raise
+`DB::Rollback.new` to roll back without an error. A nested `transaction` is a savepoint,
+which can be rolled back on its own.
+
+- Models take part if `conn` is `Prostore.default_connection`.
+- Fibers started in the block, and calls on `conn.db`, are not part of it.
+- A rollback does not reset records in memory. Load them again before you save them.
+- `each` on a query loads all rows first. With `conn.query_each`, do not run other
+  statements in the block.
 
 ### PostgreSQL schemas
 

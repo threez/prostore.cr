@@ -12,9 +12,9 @@ module Prostore
   # SQLite, ADR-0012) is installed via `DB::Database#setup_connection` so
   # every connection acquired from the pool is initialized.
   #
-  # `Connection` delegates `exec`, `scalar`, `query_one`, `query_one?`,
-  # `query_each`, and `transaction` directly to the underlying pool, so
-  # callers can use `conn.exec(...)` rather than `conn.db.exec(...)`.
+  # `Connection` delegates `exec`, `scalar`, `query_one`, `query_one?` and
+  # `query_each` to the pool or, inside `transaction`, to the connection of the
+  # transaction (ADR-0020). `db` is always the pool.
   class Connection
     getter db : DB::Database
     getter adapter : Adapter::Base
@@ -32,7 +32,40 @@ module Prostore
       new(db, adapter, url)
     end
 
+    # The transactions a fiber has open, outermost first, and their connection.
+    private class Scope
+      getter connection : DB::Connection
+      getter transactions = [] of DB::Transaction
+
+      def initialize(@connection : DB::Connection)
+      end
+
+      # The innermost open transaction. The block may have closed some with
+      # `tx.commit` or `tx.rollback`.
+      def current? : DB::Transaction?
+        @transactions.reverse_each.find { |transaction| !transaction.closed? }
+      end
+    end
+
+    @scopes = {} of Fiber => Scope
+    @scopes_lock = Mutex.new
+
     def initialize(@db : DB::Database, @adapter : Adapter::Base, @url : String)
+    end
+
+    # Where statements of the current fiber run: the connection of its
+    # transaction, or the pool.
+    def executor : Adapter::Base::Executor
+      scope?.try(&.connection) || @db
+    end
+
+    # Whether the current fiber is inside a `transaction` block.
+    def in_transaction? : Bool
+      !scope?.nil?
+    end
+
+    private def scope? : Scope?
+      @scopes_lock.synchronize { @scopes[Fiber.current]? }
     end
 
     def close : Nil
@@ -41,8 +74,12 @@ module Prostore
 
     # Acquire a single connection and yield it. The runner uses this to keep
     # all bootstrap / migration DDL on one connection so that nested
-    # operations don't deadlock the pool.
+    # operations don't deadlock the pool. Inside `transaction` it is the
+    # connection of the transaction.
     def with_connection(&)
+      if scope = scope?
+        return yield scope.connection
+      end
       @db.using_connection do |conn|
         yield conn
       end
@@ -52,27 +89,56 @@ module Prostore
     # without reaching into conn.db directly.
 
     def exec(query : String, *args_, args : Array? = nil) : DB::ExecResult
-      @db.exec(query, *args_, args: args)
+      executor.exec(query, *args_, args: args)
     end
 
     def scalar(query : String, *args_, args : Array? = nil)
-      @db.scalar(query, *args_, args: args)
+      executor.scalar(query, *args_, args: args)
     end
 
     def query_one(query : String, *args_, args : Array? = nil, & : DB::ResultSet -> T) forall T
-      @db.query_one(query, *args_, args: args) { |rs| yield rs }
+      executor.query_one(query, *args_, args: args) { |rs| yield rs }
     end
 
     def query_one?(query : String, *args_, args : Array? = nil, & : DB::ResultSet -> T) forall T
-      @db.query_one?(query, *args_, args: args) { |rs| yield rs }
+      executor.query_one?(query, *args_, args: args) { |rs| yield rs }
     end
 
     def query_each(query : String, *args_, args : Array? = nil, & : DB::ResultSet -> Nil) : Nil
-      @db.query_each(query, *args_, args: args) { |rs| yield rs }
+      executor.query_each(query, *args_, args: args) { |rs| yield rs }
     end
 
-    def transaction(& : DB::Transaction -> T) forall T
-      @db.transaction { |tx| yield tx }
+    # Run the block in a transaction. Everything the current fiber does through
+    # this connection takes part, including `save`, `destroy` and queries of
+    # models if this is `Prostore.default_connection` (ADR-0020).
+    #
+    # An exception rolls back and is raised again, except `DB::Rollback`. A
+    # nested call is a savepoint, so it can be rolled back on its own.
+    def transaction(& : DB::Transaction -> T) : T? forall T
+      if scope = scope?
+        return run_transaction(scope) { |tx| yield tx }
+      end
+
+      @db.using_connection do |connection|
+        scope = Scope.new(connection)
+        @scopes_lock.synchronize { @scopes[Fiber.current] = scope }
+        begin
+          run_transaction(scope) { |tx| yield tx }
+        ensure
+          @scopes_lock.synchronize { @scopes.delete(Fiber.current) }
+        end
+      end
+    end
+
+    private def run_transaction(scope : Scope, & : DB::Transaction -> T) : T? forall T
+      (scope.current? || scope.connection).transaction do |tx|
+        scope.transactions << tx
+        begin
+          yield tx
+        ensure
+          scope.transactions.pop
+        end
+      end
     end
 
     # A SQLite URL whose file path is relative (`sqlite3://app.db`), with the
