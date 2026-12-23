@@ -159,7 +159,7 @@ module Prostore
     # returned via `adapter.insert_returning_id`. Otherwise the call returns
     # `nil` and the caller is responsible for whatever PK ergonomics fit.
     def insert(adapter : Adapter::Base,
-               db : DB::Database,
+               db : Adapter::Base::Executor,
                table : String,
                columns : Array(String),
                values : Array(::DB::Any),
@@ -179,7 +179,7 @@ module Prostore
 
     # Returns the number of rows with this primary key: 0 or 1.
     def update(adapter : Adapter::Base,
-               db : DB::Database,
+               db : Adapter::Base::Executor,
                table : String,
                columns : Array(String),
                values : Array(::DB::Any),
@@ -194,7 +194,7 @@ module Prostore
     end
 
     def delete(adapter : Adapter::Base,
-               db : DB::Database,
+               db : Adapter::Base::Executor,
                table : String,
                pk_column : String,
                pk_value : ::DB::Any) : Nil

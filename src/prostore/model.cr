@@ -577,7 +577,7 @@ module Prostore
                 {% end %}
 
                 new_id = ::Prostore::Records.insert(
-                  conn.adapter, conn.db, self.class.prostore_table_name,
+                  conn.adapter, conn.executor, self.class.prostore_table_name,
                   cols, vals,
                   {{ pk_field[:auto_increment] ? pk_field[:name].id.stringify : nil }},
                 )
@@ -612,7 +612,7 @@ module Prostore
                 return self if cols.empty?
 
                 updated = ::Prostore::Records.update(
-                  conn.adapter, conn.db, self.class.prostore_table_name,
+                  conn.adapter, conn.executor, self.class.prostore_table_name,
                   cols, vals,
                   {{ pk_field[:name].id.stringify }},
                   {% if pk_field[:is_enum] %}
@@ -637,7 +637,7 @@ module Prostore
                          raise ::Prostore::Error.new("Cannot destroy an unsaved {{ @type.name }} (PK is nil)")
               conn = ::Prostore.default_connection
               ::Prostore::Records.delete(
-                conn.adapter, conn.db, self.class.prostore_table_name,
+                conn.adapter, conn.executor, self.class.prostore_table_name,
                 {{ pk_field[:name].id.stringify }},
                   {% if pk_field[:is_enum] %}
                     ::Prostore::Records.coerce_for_write(pk_value, {{ pk_field[:portable_type] }}, {{ pk_field[:enum_naming] }}),
@@ -660,8 +660,7 @@ module Prostore
         table: model_class.prostore_table_name,
         field_names: model_class.__prostore_field_names,
         materializer: ->(rs : ::DB::ResultSet) { model_class.__prostore_load_from_rs(rs) },
-        adapter: conn.adapter,
-        db: conn.db,
+        conn: conn,
         partial_materializer: ->(rs : ::DB::ResultSet, cols : ::Array(::String)) {
           model_class.__prostore_load_partial(rs, cols)
         },

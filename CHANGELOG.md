@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A nested `conn.transaction` is a savepoint of the outer one instead of an independent transaction. Migrating inside a
+  transaction raises.
 - `exists?` and `empty?` stop at the first row instead of counting all. The model schema is built once, which saves some
   memory per query.
 - A changed `default:` is applied to the database. It was ignored before, so the first migration after upgrading may
@@ -28,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `save`, `destroy`, queries and raw SQL inside `conn.transaction` take part in the transaction. Before, a rollback did
+  not undo them (ADR-0020).
 - PostgreSQL: schemas other than `public` and mixed-case table names work.
 - PostgreSQL: composite foreign keys are introspected correctly, and a foreign key is created even if another table has
   one with the same name.

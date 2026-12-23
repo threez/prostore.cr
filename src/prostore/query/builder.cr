@@ -1,5 +1,5 @@
 require "db"
-require "../adapter/base"
+require "../connection"
 require "./ast"
 require "./predicates"
 require "./renderer"
@@ -18,16 +18,24 @@ module Prostore
     class Builder(T)
       getter table : String
       getter field_names : Array(String)
-      getter adapter : Adapter::Base
-      getter db : DB::Database
+      getter conn : Connection
 
       def initialize(@table : String,
                      @field_names : Array(String),
                      @materializer : DB::ResultSet -> T,
-                     @adapter : Adapter::Base,
-                     @db : DB::Database,
+                     @conn : Connection,
                      @plan : Renderer::Plan = Renderer::Plan.new,
                      @partial_materializer : (DB::ResultSet, Array(String) -> T)? = nil)
+      end
+
+      def adapter : Adapter::Base
+        @conn.adapter
+      end
+
+      # Looked up for every query, because the builder may be older than the
+      # transaction it runs in.
+      def db : Adapter::Base::Executor
+        @conn.executor
       end
 
       # Inside-block builder for the macro-emitted class methods. The
@@ -160,17 +168,24 @@ module Prostore
       # ----- materialization -----
 
       def to_a : Array(T)
-        rendered = Renderer.render_select(@table, @field_names, @plan, @adapter)
+        rendered = Renderer.render_select(@table, @field_names, @plan, adapter)
         out = [] of T
-        @db.query_each(rendered.sql, args: rendered.args) do |rs|
+        db.query_each(rendered.sql, args: rendered.args) do |rs|
           out << materialize(rs)
         end
         out
       end
 
       def each(&) : Nil
-        rendered = Renderer.render_select(@table, @field_names, @plan, @adapter)
-        @db.query_each(rendered.sql, args: rendered.args) do |rs|
+        # A connection can only run the next statement after all rows are read. In
+        # a transaction the block has to use the same connection, so read first.
+        if @conn.in_transaction?
+          to_a.each { |record| yield record }
+          return
+        end
+
+        rendered = Renderer.render_select(@table, @field_names, @plan, adapter)
+        db.query_each(rendered.sql, args: rendered.args) do |rs|
           yield materialize(rs)
         end
       end
@@ -196,8 +211,8 @@ module Prostore
       end
 
       def count : Int64
-        rendered = Renderer.render_select(@table, @field_names, @plan, @adapter, count_only: true)
-        @db.scalar(rendered.sql, args: rendered.args).as(Int64 | Int32).to_i64
+        rendered = Renderer.render_select(@table, @field_names, @plan, adapter, count_only: true)
+        db.scalar(rendered.sql, args: rendered.args).as(Int64 | Int32).to_i64
       end
 
       def empty? : Bool
@@ -205,16 +220,16 @@ module Prostore
       end
 
       def exists? : Bool
-        rendered = Renderer.render_select(@table, @field_names, @plan, @adapter, exists_only: true)
+        rendered = Renderer.render_select(@table, @field_names, @plan, adapter, exists_only: true)
         found = false
-        @db.query_each(rendered.sql, args: rendered.args) { found = true }
+        db.query_each(rendered.sql, args: rendered.args) { found = true }
         found
       end
 
       # ----- internals -----
 
       private def with_plan(plan : Renderer::Plan) : Builder(T)
-        Builder(T).new(@table, @field_names, @materializer, @adapter, @db, plan, @partial_materializer)
+        Builder(T).new(@table, @field_names, @materializer, @conn, plan, @partial_materializer)
       end
 
       private def build_predicate(field : String, value) : AST::Predicate
@@ -263,7 +278,7 @@ module Prostore
         when AST::EnumValue
           bind_enum(field, value)
         when ::BigDecimal
-          if ordered && !@adapter.orders_decimals?
+          if ordered && !adapter.orders_decimals?
             raise Prostore::Error.new(
               "Cannot compare #{@table}.#{field} by size with a BigDecimal: SQLite stores decimals " \
               "as text and would compare them alphabetically"

@@ -52,6 +52,10 @@ module Prostore
       end
 
       def run : Nil
+        if @conn.in_transaction?
+          raise Prostore::Error.new("Cannot migrate inside a transaction: every step commits on its own")
+        end
+
         @conn.with_connection do |db_conn|
           prepare_bookkeeping(db_conn)
 

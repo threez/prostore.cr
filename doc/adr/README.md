@@ -27,3 +27,4 @@ Format follows Michael Nygard's lightweight convention.
 | 0017 | [Customisable enum wire format](0017-enum-wire-format.md) | Accepted (2026-05-15) |
 | 0018 | [Full-text search indexes](0018-full-text-search.md) | Accepted (2026-12-23) |
 | 0019 | [JSON path indexes](0019-json-indexes.md) | Accepted (2026-12-23) |
+| 0020 | [Transactions belong to the fiber](0020-fiber-bound-transactions.md) | Accepted (2026-12-23) |
