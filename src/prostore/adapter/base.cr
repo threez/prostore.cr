@@ -112,6 +112,12 @@ module Prostore
         result.as(T)
       end
 
+      # Run the block, which writes, in a transaction. The runner uses it for the
+      # steps of a migration.
+      def write_transaction(conn : DB::Connection, & : DB::Connection -> _) : Nil
+        conn.transaction { |tx| yield tx.connection }
+      end
+
       # Take the lock for `exclusive_transaction`, inside its transaction.
       protected def lock_exclusively(conn : DB::Connection) : Nil
       end

@@ -5,7 +5,8 @@ private class SBackupModel < Prostore::Model
   field 2, :name, String
 end
 
-BACKENDS.each do |backend|
+# The specs open their own file.
+BACKENDS.reject(&.name.==("sqlite file")).each do |backend|
   describe "#{backend.name}: Prostore::Backup" do
     it "backs up the database and the destination is readable" do
       if backend.name == "postgres" && !Process.find_executable("pg_dump")

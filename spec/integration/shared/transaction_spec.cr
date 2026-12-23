@@ -161,13 +161,11 @@ BACKENDS.each do |backend|
   end
 end
 
-# In-memory SQLite has one connection, so this uses a file.
+# In-memory SQLite has only one connection.
 describe "transactions and fibers" do
-  BACKENDS.each do |backend|
+  BACKENDS.reject(&.name.==("sqlite")).each do |backend|
     it "keeps other fibers out of the transaction on #{backend.name}" do
-      path = File.tempname("prostore_tx", ".db")
-      url = backend.name == "sqlite" ? "sqlite3://#{path}?busy_timeout=5000" : backend.url
-      TestBackend.new(backend.name, url).with_connection do |conn|
+      backend.with_connection do |conn|
         Prostore.migrate(conn, [TxAccount] of Prostore::Model.class)
         seen = Channel(Int64 | Exception).new
 
@@ -189,8 +187,6 @@ describe "transactions and fibers" do
         end
         seen.receive.should eq(1)
       end
-    ensure
-      File.delete?(path) if path
     end
   end
 end

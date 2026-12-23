@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deleted. Records need more memory.
 - Records with `Time` fields load faster on SQLite.
 
+### Fixed
+
+- A field that has an index can be renamed. The migration stopped with "column set changed" before, unless the index got a
+  new tag. Search indexes still need one.
+- On SQLite, a migration could stop with "database is locked" when another process started at the same time, regardless of
+  `busy_timeout`.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added
