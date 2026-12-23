@@ -116,6 +116,22 @@ describe "SQLite migration safety" do
     failures.should be < 200
   end
 
+  it "closes cleanly after it could not get the lock" do
+    with_file_db do |url|
+      first = Prostore::Connection.open(url)
+      second = Prostore::Connection.open(url.sub("5000", "20"))
+      first.with_connection do |db_conn|
+        first.adapter.exclusive_transaction(db_conn) do
+          expect_raises(SQLite3::Exception, /locked/) do
+            second.with_connection { |other| second.adapter.exclusive_transaction(other) { nil } }
+          end
+        end
+      end
+      second.close
+      first.close
+    end
+  end
+
   it "waits for another process that is planning" do
     with_file_db do |url|
       first = Prostore::Connection.open(url)

@@ -77,19 +77,32 @@ module Prostore
         # `BEGIN IMMEDIATE` takes the write lock at once. A plain `BEGIN` takes it
         # with the first write, after another process may have planned as well.
         def exclusive_transaction(conn : DB::Connection, & : DB::Connection -> T) : T forall T
-          conn.exec("BEGIN IMMEDIATE")
+          exec_control(conn, "BEGIN IMMEDIATE")
           begin
             result = yield conn
-            conn.exec("COMMIT")
+            exec_control(conn, "COMMIT")
             result
           rescue ex
             begin
-              conn.exec("ROLLBACK")
+              exec_control(conn, "ROLLBACK")
             rescue
               # SQLite already rolled back; report the original error.
             end
             raise ex
           end
+        end
+
+        # The driver keeps every statement, and would raise the error of a failed
+        # one (such as "database is locked") again when the connection is closed.
+        # Resetting the statement clears it.
+        private def exec_control(conn : DB::Connection, sql : String) : Nil
+          conn.exec(sql)
+        rescue ex
+          if conn.is_a?(SQLite3::Connection) && conn.prepared_statements_cache?
+            statement = conn.fetch_or_build_prepared_statement(sql)
+            LibSQLite3.reset(statement) if statement.is_a?(SQLite3::Statement)
+          end
+          raise ex
         end
 
         def column_type(portable : String) : String
