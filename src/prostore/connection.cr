@@ -37,6 +37,9 @@ module Prostore
       getter connection : DB::Connection
       getter transactions = [] of DB::Transaction
 
+      # What to do after the commit, for each open transaction.
+      getter commit_hooks = [] of Array(-> Nil)
+
       def initialize(@connection : DB::Connection)
       end
 
@@ -130,15 +133,44 @@ module Prostore
       end
     end
 
-    private def run_transaction(scope : Scope, & : DB::Transaction -> T) : T? forall T
-      (scope.current? || scope.connection).transaction do |tx|
-        scope.transactions << tx
-        begin
-          yield tx
-        ensure
-          scope.transactions.pop
-        end
+    # :nodoc:
+    # Call the block once the changes of the current fiber are committed. It is
+    # not called if they are rolled back, nor if the transaction block ends it
+    # itself with `tx.commit` or `break`.
+    def on_commit(&block : -> Nil) : Nil
+      if hooks = scope?.try(&.commit_hooks.last?)
+        hooks << block
+      else
+        block.call
       end
+    end
+
+    private def run_transaction(scope : Scope, & : DB::Transaction -> T) : T? forall T
+      hooks = [] of -> Nil
+      completed = false
+      scope.commit_hooks << hooks
+
+      result = begin
+        (scope.current? || scope.connection).transaction do |tx|
+          scope.transactions << tx
+          begin
+            value = yield tx
+            completed = !tx.closed?
+            value
+          ensure
+            scope.transactions.pop
+          end
+        end
+      ensure
+        scope.commit_hooks.pop
+      end
+
+      if completed
+        # A savepoint is committed together with the transaction around it.
+        outer = scope.commit_hooks.last?
+        outer ? outer.concat(hooks) : hooks.each(&.call)
+      end
+      result
     end
 
     # A SQLite URL whose file path is relative (`sqlite3://app.db`), with the
