@@ -177,6 +177,133 @@ module Prostore
       end
     end
 
+    # INSERT many rows, all or none. Returns their ids if there is an
+    # `auto_increment_column`, else an empty array.
+    def insert_all(conn : Connection,
+                   table : String,
+                   columns : Array(String),
+                   rows : Array(Array(::DB::Any)),
+                   auto_increment_column : String?) : Array(Int64)
+      ids = [] of Int64
+      adapter = conn.adapter
+      conn.transaction do
+        if columns.empty?
+          # There is no multi-row form of DEFAULT VALUES.
+          rows.each do |row|
+            id = insert(adapter, conn.executor, table, columns, row, auto_increment_column)
+            ids << id if id
+          end
+        else
+          each_batch(rows, columns.size) do |batch|
+            sql = insert_sql(adapter, table, columns, batch.size)
+            if auto_increment_column
+              ids.concat(adapter.insert_returning_ids(conn.executor, sql, batch.flatten, auto_increment_column, batch.size))
+            else
+              conn.executor.exec(sql, args: batch.flatten)
+            end
+          end
+        end
+      end
+      ids
+    end
+
+    # INSERT many rows, all or none. If a row with the same `on` columns exists,
+    # set its `update` columns instead. Returns the number of written rows.
+    def upsert_all(conn : Connection,
+                   schema : Schema::Definition,
+                   columns : Array(String),
+                   rows : Array(Array(::DB::Any)),
+                   on : Array(String),
+                   update : Array(String)?) : Int64
+      check_upsert(schema, columns, rows, on, update)
+      adapter = conn.adapter
+      # An existing row keeps its primary key.
+      changes = (update || columns - on - [schema.primary_key.try(&.name)].compact).map do |name|
+        quoted = adapter.quote_ident(name)
+        "#{quoted} = excluded.#{quoted}"
+      end
+      action = changes.empty? ? "NOTHING" : "UPDATE SET #{changes.join(", ")}"
+      conflict = " ON CONFLICT (#{on.map { |name| adapter.quote_ident(name) }.join(", ")}) DO #{action}"
+
+      written = 0_i64
+      conn.transaction do
+        each_batch(rows, columns.size) do |batch|
+          sql = insert_sql(adapter, schema.table_name, columns, batch.size) + conflict
+          written += conn.executor.exec(sql, args: batch.flatten).rows_affected
+        end
+      end
+      written
+    end
+
+    # `on:` and `update:` take one field or a list.
+    def field_names(fields : Enumerable) : Array(String)
+      fields.map(&.to_s).to_a
+    end
+
+    def field_names(field : Symbol | String) : Array(String)
+      [field.to_s]
+    end
+
+    private def check_upsert(schema, columns, rows, on, update) : Nil
+      table = schema.table_name
+      if unknown = (on + (update || [] of String)).find { |name| !columns.includes?(name) }
+        raise ::Prostore::Error.new("Cannot upsert into #{table}: #{unknown} is not a field that is inserted")
+      end
+
+      unique = schema.indexes.any? do |index|
+        index.unique && index.btree? && index.where_sql.nil? && index.columns.to_set == on.to_set
+      end
+      unless unique || schema.primary_key.try(&.name).try { |name| on == [name] }
+        raise ::Prostore::Error.new(
+          "Cannot upsert into #{table}: `on` must be the primary key or the columns of a unique index " \
+          "without `where`, got #{on.join(", ")}")
+      end
+
+      # PostgreSQL rejects this, SQLite would let the last one win.
+      positions = on.map { |name| columns.index!(name) }
+      seen = Set(Array(::DB::Any)).new
+      rows.each do |row|
+        key = positions.map { |position| row[position] }
+        next if key.any?(Nil) || seen.add?(key)
+        raise ::Prostore::Error.new("Cannot upsert into #{table}: two records have the same #{on.join(", ")}")
+      end
+    end
+
+    private def insert_sql(adapter : Adapter::Base, table : String, columns : Array(String), row_count : Int32) : String
+      index = 0
+      tuples = Array.new(row_count) do
+        placeholders = columns.map do
+          index += 1
+          adapter.placeholder(index)
+        end
+        "(#{placeholders.join(", ")})"
+      end
+      "INSERT INTO #{adapter.quote_ident(table)} (#{columns.join(", ") { |name| adapter.quote_ident(name) }}) " \
+      "VALUES #{tuples.join(", ")}"
+    end
+
+    # Both databases limit the parameters of a statement; SQLite allows 32766.
+    MAX_PARAMETERS = 32_000
+    MAX_BATCH_ROWS =    256
+
+    # The drivers keep every statement they have prepared. Batch sizes are powers
+    # of two, so that there are only a few different ones.
+    private def each_batch(rows : Array(Array(::DB::Any)), column_count : Int32, &) : Nil
+      limit = Math.min(MAX_BATCH_ROWS, MAX_PARAMETERS // column_count)
+      size = 1
+      while size * 2 <= limit
+        size *= 2
+      end
+      start = 0
+      while start < rows.size
+        while size > rows.size - start
+          size //= 2
+        end
+        yield rows[start, size]
+        start += size
+      end
+    end
+
     # Returns the number of rows with this primary key: 0 or 1.
     def update(adapter : Adapter::Base,
                db : Adapter::Base::Executor,

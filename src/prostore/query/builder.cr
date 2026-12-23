@@ -226,7 +226,43 @@ module Prostore
         found
       end
 
+      # ----- bulk writes -----
+
+      # Set columns of all matching rows with one statement and return how many
+      # there were (ADR-0021). Values are converted like in `save`;
+      # `SQL.expr("n + 1")` is written as it is.
+      def update_all(**values) : Int64
+        raise ArgumentError.new("update_all needs at least one field") if values.empty?
+        changes = {} of String => ::DB::Any | SQL::Expr
+        values.each do |name, value|
+          field = name.to_s
+          unless @field_names.includes?(field)
+            raise Prostore::Error.new("Cannot update #{@table}: it has no field #{field}")
+          end
+          changes[field] = value.is_a?(SQL::Expr) ? value : column_value(field, value)
+        end
+        run(Renderer.render_update(@table, @field_names, @plan, adapter, changes, primary_key))
+      end
+
+      # Delete all matching rows with one statement and return how many there
+      # were (ADR-0021).
+      def delete_all : Int64
+        run(Renderer.render_delete(@table, @field_names, @plan, adapter, primary_key))
+      end
+
       # ----- internals -----
+
+      private def run(rendered : Renderer::Rendered) : Int64
+        db.exec(rendered.sql, args: rendered.args).rows_affected
+      end
+
+      private def primary_key : String?
+        T.prostore_schema.primary_key.try(&.name)
+      end
+
+      private def column_value(field : String, value) : ::DB::Any
+        value.is_a?(Array) ? value.to_json : bind(field, AST.value(value))
+      end
 
       private def with_plan(plan : Renderer::Plan) : Builder(T)
         Builder(T).new(@table, @field_names, @materializer, @conn, plan, @partial_materializer)

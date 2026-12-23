@@ -138,6 +138,14 @@ module Prostore
           executor.exec(sql, args: args).last_insert_id
         end
 
+        # One statement holds the write lock, so its ids are consecutive. Works
+        # without RETURNING, which needs SQLite 3.35.
+        def insert_returning_ids(executor : Executor, sql : String, args : Array, id_column : String,
+                                 count : Int32) : Array(Int64)
+          last = executor.exec(sql, args: args).last_insert_id
+          ((last - count + 1)..last).to_a
+        end
+
         def placeholder(n : Int32) : String
           "?"
         end
