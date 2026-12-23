@@ -15,14 +15,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `exists?` and `empty?` stop at the first row instead of counting all. The model schema is built once, which saves some
+  memory per query.
 - A changed `default:` is applied to the database. It was ignored before, so the first migration after upgrading may
   catch up on earlier changes; on SQLite this rebuilds the table.
 - Changing the columns, target or actions of a foreign key raises `SchemaError` and asks for a new tag. It was ignored
   before.
 - `prostore migrate abort` fails for finished and unknown migrations.
+- The index check of named queries includes `Q.eq`, `Q.null?`, `Q.not_null?` and predicates nested in `Q.all`, `Q.any`
+  and `Q.not`. Queries that passed before may now need an index.
+- `save` raises if the record was deleted in the meantime, and `persisted?` is false after `destroy`.
 
 ### Fixed
 
+- `UUID` primary keys work with `find`, `save` and `destroy`. `Int32` auto-increment keys work, and on PostgreSQL the key
+  no longer has to be named `id`.
+- `where` and the `Q` helpers accept enum, `UUID`, `BigDecimal` and `JSON::Any` values.
+- `foreign_key references:` uses the `table_name` of the target model.
+- `count` respects `limit` and `offset`, and works with `order_by` on PostgreSQL. `offset` works without `limit` on
+  SQLite. `where` works with `joins` if both tables have the column.
+- Defaults and backfills can be enum members; `BigDecimal`, `UUID` and `JSON::Any` fields accept literal defaults, and
+  number literals may have a type suffix such as `5_i64`.
+- A model with only an auto-increment key can be inserted.
 - Columns can be removed together with their indexes and foreign keys in one release.
 - Column and index names can be reused or swapped in one release, for example to replace an index by one on the same
   columns.

@@ -2,13 +2,10 @@ require "./ast"
 
 module Prostore
   module Query
-    # Free-standing predicate constructors so users can build expressions
-    # outside the named-arg `where` shorthand. The Builder also exposes
-    # these as instance methods for use inside the `with builder` block
-    # context emitted by the `query` macro.
+    # Predicate constructors for `where`.
     #
     # ```
-    # User.where(Q.or(Q.eq(:status, "active"), Q.eq(:status, "pending")))
+    # User.where(Q.any(Q.eq(:status, "active"), Q.eq(:status, "pending")))
     # User.where(Q.gt(:score, 100))
     # User.where(Q.null?(:deleted_at))
     # ```
@@ -19,7 +16,7 @@ module Prostore
         if value.nil?
           AST::IsNull.new(field.to_s)
         else
-          AST::Eq.new(field.to_s, value.as(::DB::Any))
+          AST::Eq.new(field.to_s, AST.value(value))
         end
       end
 
@@ -27,28 +24,28 @@ module Prostore
         if value.nil?
           AST::IsNull.new(field.to_s, negated: true)
         else
-          AST::Cmp.new(field.to_s, "!=", value.as(::DB::Any))
+          AST::Cmp.new(field.to_s, "!=", AST.value(value))
         end
       end
 
       def lt(field : Symbol | String, value) : AST::Predicate
-        AST::Cmp.new(field.to_s, "<", value.as(::DB::Any))
+        AST::Cmp.new(field.to_s, "<", AST.value(value))
       end
 
       def lte(field : Symbol | String, value) : AST::Predicate
-        AST::Cmp.new(field.to_s, "<=", value.as(::DB::Any))
+        AST::Cmp.new(field.to_s, "<=", AST.value(value))
       end
 
       def gt(field : Symbol | String, value) : AST::Predicate
-        AST::Cmp.new(field.to_s, ">", value.as(::DB::Any))
+        AST::Cmp.new(field.to_s, ">", AST.value(value))
       end
 
       def gte(field : Symbol | String, value) : AST::Predicate
-        AST::Cmp.new(field.to_s, ">=", value.as(::DB::Any))
+        AST::Cmp.new(field.to_s, ">=", AST.value(value))
       end
 
       def in(field : Symbol | String, values : Array) : AST::Predicate
-        AST::In.new(field.to_s, values.map(&.as(::DB::Any)))
+        AST::In.new(field.to_s, AST.values(values))
       end
 
       def null?(field : Symbol | String) : AST::Predicate

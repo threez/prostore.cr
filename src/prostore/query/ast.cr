@@ -1,4 +1,7 @@
 require "db"
+require "uuid"
+require "big"
+require "json"
 require "../schema"
 require "./search_query"
 
@@ -10,12 +13,43 @@ module Prostore
     # Predicates form a tree (And/Or/Not are recursive); leaf predicates
     # (Eq, Cmp, In, Range, IsNull, Like) reference a column name and value.
     module AST
+      # An enum member in a predicate. Its stored form depends on the column, so
+      # the builder converts it.
+      record EnumValue, name : String, value : Int64, type : String
+
+      # A comparison value. The builder turns it into a `DB::Any`.
+      alias Value = ::DB::Any | EnumValue | ::BigDecimal
+
+      def self.value(value : ::Enum) : Value
+        EnumValue.new(value.to_s, value.to_i64, value.class.name)
+      end
+
+      def self.value(value : ::BigDecimal) : Value
+        value
+      end
+
+      def self.value(value : ::UUID) : Value
+        value.to_s
+      end
+
+      def self.value(value : ::JSON::Any) : Value
+        value.to_json
+      end
+
+      def self.value(value) : Value
+        value.as(::DB::Any)
+      end
+
+      def self.values(values : Array) : Array(Value)
+        values.map { |element| value(element).as(Value) }
+      end
+
       abstract class Predicate
       end
 
       class Eq < Predicate
         getter field : String
-        getter value : ::DB::Any
+        getter value : Value
 
         def initialize(@field, @value)
         end
@@ -24,7 +58,7 @@ module Prostore
       class Cmp < Predicate
         getter field : String
         getter op : String # "<", "<=", ">", ">=", "!="
-        getter value : ::DB::Any
+        getter value : Value
 
         def initialize(@field, @op, @value)
         end
@@ -32,7 +66,7 @@ module Prostore
 
       class In < Predicate
         getter field : String
-        getter values : Array(::DB::Any)
+        getter values : Array(Value)
 
         def initialize(@field, @values)
         end
@@ -40,8 +74,8 @@ module Prostore
 
       class RangePred < Predicate
         getter field : String
-        getter low : ::DB::Any?
-        getter high : ::DB::Any?
+        getter low : Value
+        getter high : Value
         getter? exclusive_high : Bool
 
         def initialize(@field, @low, @high, @exclusive_high = false)

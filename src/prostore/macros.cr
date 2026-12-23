@@ -162,19 +162,32 @@ class Prostore::Model
       # function calls (:CURRENT_TIMESTAMP → CURRENT_TIMESTAMP) — those have
       # no Crystal-side value and remain DB-side only. SQL.expr("...") and
       # Crystal lambdas are also accepted.
+      # An enum field also takes a member (`Color::Red`, or `Perm::Read | Perm::Write`
+      # for flags). Its SQL form is computed at runtime from `default_member`.
       default_sql = nil
       default_value = nil
+      default_member = nil
       if has_default
         if opts[:default].is_a?(BoolLiteral) ||
            opts[:default].is_a?(NumberLiteral) ||
            opts[:default].is_a?(StringLiteral)
           default_value = opts[:default]
         end
+        default_value = opts[:default] if is_enum && opts[:default].is_a?(Path)
+        default_value = opts[:default] if is_enum && opts[:default].is_a?(Call) && opts[:default].name.id.stringify == "|"
 
-        if opts[:default].is_a?(BoolLiteral)
+        enum_member = opts[:default].is_a?(Path) ||
+                      (opts[:default].is_a?(Call) && opts[:default].name.id.stringify == "|")
+        if is_enum && enum_member
+          default_member = opts[:default]
+        elsif is_enum && portable_type == "enum_int" && opts[:default].is_a?(StringLiteral)
+          raise "field #{name} on #{@type.name}: default: of an int-backed enum must be a member such as #{type_name.id}::X, not a string"
+        elsif is_enum && portable_type == "enum_string" && opts[:default].is_a?(NumberLiteral)
+          raise "field #{name} on #{@type.name}: default: must be a member such as #{type_name.id}::X, not a number"
+        elsif opts[:default].is_a?(BoolLiteral)
           default_sql = opts[:default].id.stringify
         elsif opts[:default].is_a?(NumberLiteral)
-          default_sql = opts[:default].id.stringify
+          default_sql = opts[:default].id.stringify.gsub(/_?[iuf]\d+$/, "")
         elsif opts[:default].is_a?(StringLiteral)
           default_sql = "'" + opts[:default].id.stringify.gsub(/'/, "''") + "'"
         elsif opts[:default].is_a?(SymbolLiteral)
@@ -186,17 +199,26 @@ class Prostore::Model
           end
         elsif !opts[:default].is_a?(ProcLiteral)
           raise "field #{name} on #{@type.name}: default: accepts SQL.expr(...), a Crystal lambda, " \
-                "a scalar literal (Bool, Int, String), or a symbol for SQL keywords/functions. " \
+                "a scalar literal (Bool, Int, String), an enum member, or a symbol for SQL keywords/functions. " \
                 "Got #{opts[:default].class_name}."
         end
       end
 
       backfill_sql = nil
+      backfill_member = nil
       if has_backfill
-        if opts[:backfill].is_a?(BoolLiteral)
+        enum_member = opts[:backfill].is_a?(Path) ||
+                      (opts[:backfill].is_a?(Call) && opts[:backfill].name.id.stringify == "|")
+        if is_enum && enum_member
+          backfill_member = opts[:backfill]
+        elsif is_enum && portable_type == "enum_int" && opts[:backfill].is_a?(StringLiteral)
+          raise "field #{name} on #{@type.name}: backfill: of an int-backed enum must be a member such as #{type_name.id}::X, not a string"
+        elsif is_enum && portable_type == "enum_string" && opts[:backfill].is_a?(NumberLiteral)
+          raise "field #{name} on #{@type.name}: backfill: must be a member such as #{type_name.id}::X, not a number"
+        elsif opts[:backfill].is_a?(BoolLiteral)
           backfill_sql = opts[:backfill].id.stringify
         elsif opts[:backfill].is_a?(NumberLiteral)
-          backfill_sql = opts[:backfill].id.stringify
+          backfill_sql = opts[:backfill].id.stringify.gsub(/_?[iuf]\d+$/, "")
         elsif opts[:backfill].is_a?(StringLiteral)
           backfill_sql = "'" + opts[:backfill].id.stringify.gsub(/'/, "''") + "'"
         elsif opts[:backfill].is_a?(SymbolLiteral)
@@ -208,7 +230,7 @@ class Prostore::Model
           end
         elsif !opts[:backfill].is_a?(ProcLiteral)
           raise "field #{name} on #{@type.name}: backfill: accepts SQL.expr(...), a Crystal lambda, " \
-                "a scalar literal (Bool, Int, String), or a symbol for SQL keywords/functions. " \
+                "a scalar literal (Bool, Int, String), an enum member, or a symbol for SQL keywords/functions. " \
                 "Got #{opts[:backfill].class_name}."
         end
       end
@@ -246,8 +268,10 @@ class Prostore::Model
         has_default:     has_default,
         default_sql:     default_sql,
         default_value:   default_value,
+        default_member:  default_member,
         has_backfill:    has_backfill,
         backfill_sql:    backfill_sql,
+        backfill_member: backfill_member,
         has_lazy:        has_lazy,
         lazy_lambda:     lazy_lambda,
         default_lambda:  default_lambda,
@@ -539,15 +563,11 @@ class Prostore::Model
         raise "foreign_key name '#{name.id}' on #{@type.name} starts with reserved 'prostore_' prefix"
       end
 
-      # Capture target table name as a string (model class default rule).
-      # Inline snake-case conversion (matching Model.inherited's derivation).
-      ref_table_name = ref_resolved.name.stringify.gsub(/([A-Z])([A-Z][a-z])/, "\\1_\\2").gsub(/([a-z\d])([A-Z])/, "\\1_\\2").gsub(/::/, "_").downcase
-
       @type.constant("FOREIGN_KEYS") << {
         tag:                tag_value,
         name:               name,
         columns:            column_syms,
-        references_table:   ref_table_name,
+        references:         ref,
         references_columns: ref_columns,
         on_delete:          on_delete,
         on_update:          on_update,
@@ -605,22 +625,29 @@ class Prostore::Model
                 named_keys << na.name.id.stringify
               end
             end
-            # For `where(Q.lt(:field, val))` etc., extract the field symbol from
-            # comparison predicate args so the analyzer reports index coverage.
+            # Collect the fields of `Q` predicates, including those nested in
+            # `Q.all`, `Q.any` and `Q.not`, so the analyzer checks them too.
             if current.name.id.stringify == "where"
-              current.args.each do |arg|
-                # `Q.json_eq(:data, [:a, :b], v)` is tracked as `data->a->b`.
-                if arg.is_a?(Call) && arg.name.id.stringify == "json_eq" && arg.args.size > 1
-                  json_keys = arg.args[1].is_a?(ArrayLiteral) ? arg.args[1] : [arg.args[1]]
-                  if arg.args[0].is_a?(SymbolLiteral) && json_keys.all? { |key| key.is_a?(SymbolLiteral) || key.is_a?(StringLiteral) }
-                    named_keys << ([arg.args[0]] + json_keys).map(&.id.stringify).join("->")
+              pending = current.args
+              (0...16).each do |_|
+                nested = [] of Nil
+                pending.each do |arg|
+                  if arg.is_a?(Call) && ["all", "any", "not"].includes?(arg.name.id.stringify)
+                    arg.args.each { |inner| nested << inner }
+                  elsif arg.is_a?(Call) && arg.args.size > 0 &&
+                        (arg.args[0].is_a?(SymbolLiteral) || arg.args[0].is_a?(StringLiteral))
+                    if arg.name.id.stringify == "json_eq" && arg.args.size > 1
+                      # `Q.json_eq(:data, [:a, :b], v)` is tracked as `data->a->b`.
+                      json_keys = arg.args[1].is_a?(ArrayLiteral) ? arg.args[1] : [arg.args[1]]
+                      if json_keys.all? { |key| key.is_a?(SymbolLiteral) || key.is_a?(StringLiteral) }
+                        named_keys << ([arg.args[0]] + json_keys).map(&.id.stringify).join("->")
+                      end
+                    elsif ["eq", "ne", "lt", "gt", "lte", "gte", "in", "like", "null?", "not_null?"].includes?(arg.name.id.stringify)
+                      named_keys << arg.args[0].id.stringify
+                    end
                   end
                 end
-                if arg.is_a?(Call) && ["lt", "gt", "lte", "gte", "ne", "in", "like"].includes?(arg.name.id.stringify)
-                  if arg.args.size > 0 && arg.args[0].is_a?(SymbolLiteral)
-                    named_keys << arg.args[0].id.stringify
-                  end
-                end
+                pending = nested
               end
             end
             # Capture positional `SymbolLiteral` args so the analyzer can

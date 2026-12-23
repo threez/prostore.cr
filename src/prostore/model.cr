@@ -207,7 +207,19 @@ module Prostore
             {{ table_name.id.stringify }}
           end
 
+          @@__cached_schema : ::Prostore::Schema::Definition?
+          @@__cached_field_names : ::Array(::String)?
+
+          # Built once: every query needs it.
           def self.prostore_schema : ::Prostore::Schema::Definition
+            @@__cached_schema ||= __prostore_build_schema
+          end
+
+          def self.__prostore_field_names : ::Array(::String)
+            @@__cached_field_names ||= prostore_schema.fields.map(&.name)
+          end
+
+          def self.__prostore_build_schema : ::Prostore::Schema::Definition
             ::Prostore::Schema::Definition.new(
               table_name: prostore_table_name,
               fields: [
@@ -221,9 +233,17 @@ module Prostore
                     primary: {{ f[:primary] }},
                     auto_increment: {{ f[:auto_increment] }},
                     has_default: {{ f[:has_default] }},
+                    {% if f[:default_member] %}
+                    default_sql: ::Prostore::Records.enum_default_sql({{ f[:default_member] }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }}),
+                    {% else %}
                     default_sql: {{ f[:default_sql] }},
+                    {% end %}
                     has_backfill: {{ f[:has_backfill] }},
+                    {% if f[:backfill_member] %}
+                    backfill_sql: ::Prostore::Records.enum_default_sql({{ f[:backfill_member] }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }}),
+                    {% else %}
                     backfill_sql: {{ f[:backfill_sql] }},
+                    {% end %}
                     has_lazy: {{ f[:has_lazy] }},
                     {% if f[:is_enum] %}
                     enum_members: {{ f[:enum_class_id].id }}.values.map { |__m|
@@ -258,7 +278,7 @@ module Prostore
                     tag: {{ fk[:tag] }},
                     name: {{ fk[:name] }},
                     columns: [{% for c in fk[:columns] %}{{ c.id.stringify }},{% end %}] of ::String,
-                    references_table: {{ fk[:references_table] }},
+                    references_table: {{ fk[:references] }}.prostore_table_name,
                     references_columns: [{% for c in fk[:references_columns] %}{{ c.id.stringify }},{% end %}] of ::String,
                     on_delete: {{ fk[:on_delete] }},
                     on_update: {{ fk[:on_update] }},
@@ -521,7 +541,23 @@ module Prostore
                 # "use the declared default".
                 {% for f in @type.constant("FIELDS") %}
                   {% if f[:default_value] != nil %}
-                    @{{ f[:name].id }} = {{ f[:default_value] }} if @{{ f[:name].id }}.nil?
+                    if @{{ f[:name].id }}.nil?
+                      {% if f[:is_enum] && f[:default_value].is_a?(StringLiteral) %}
+                        @{{ f[:name].id }} = ::Prostore::Records.enum_from_wire({{ f[:enum_class_id].id }}, {{ f[:default_value] }}, {{ f[:enum_naming] }})
+                      {% elsif f[:is_enum] && f[:default_value].is_a?(NumberLiteral) %}
+                        @{{ f[:name].id }} = {{ f[:enum_class_id].id }}.from_value({{ f[:default_value] }})
+                      {% elsif f[:portable_type] == "decimal" && f[:default_value].is_a?(NumberLiteral) %}
+                        @{{ f[:name].id }} = ::BigDecimal.new({{ f[:default_sql] }})
+                      {% elsif f[:portable_type] == "decimal" %}
+                        @{{ f[:name].id }} = ::BigDecimal.new({{ f[:default_value] }})
+                      {% elsif f[:portable_type] == "uuid" %}
+                        @{{ f[:name].id }} = ::UUID.new({{ f[:default_value] }})
+                      {% elsif f[:portable_type] == "json" && f[:default_value].is_a?(StringLiteral) %}
+                        @{{ f[:name].id }} = ::JSON.parse({{ f[:default_value] }})
+                      {% else %}
+                        @{{ f[:name].id }} = {{ f[:default_value] }}
+                      {% end %}
+                    end
                   {% end %}
                 {% end %}
 
@@ -543,11 +579,11 @@ module Prostore
                 new_id = ::Prostore::Records.insert(
                   conn.adapter, conn.db, self.class.prostore_table_name,
                   cols, vals,
-                  {{ pk_field[:auto_increment] }},
+                  {{ pk_field[:auto_increment] ? pk_field[:name].id.stringify : nil }},
                 )
                 {% if pk_field[:auto_increment] %}
                   if new_id
-                    @{{ pk_field[:name].id }} = new_id.as({{ pk_field[:ruby_type] }})
+                    @{{ pk_field[:name].id }} = new_id.{{ pk_field[:portable_type] == "int32" ? "to_i32".id : "to_i64".id }}
                   end
                 {% end %}
                 @__prostore_persisted = true
@@ -575,11 +611,21 @@ module Prostore
 
                 return self if cols.empty?
 
-                ::Prostore::Records.update(
+                updated = ::Prostore::Records.update(
                   conn.adapter, conn.db, self.class.prostore_table_name,
                   cols, vals,
-                  {{ pk_field[:name].id.stringify }}, pk_value.as(::DB::Any),
+                  {{ pk_field[:name].id.stringify }},
+                  {% if pk_field[:is_enum] %}
+                    ::Prostore::Records.coerce_for_write(pk_value, {{ pk_field[:portable_type] }}, {{ pk_field[:enum_naming] }}),
+                  {% else %}
+                    ::Prostore::Records.coerce_for_write(pk_value, {{ pk_field[:portable_type] }}),
+                  {% end %}
                 )
+                if updated == 0
+                  raise ::Prostore::Error.new(
+                    "Cannot save {{ @type.name }}: there is no row with primary key #{pk_value} any more"
+                  )
+                end
               end
               self
             end
@@ -592,8 +638,14 @@ module Prostore
               conn = ::Prostore.default_connection
               ::Prostore::Records.delete(
                 conn.adapter, conn.db, self.class.prostore_table_name,
-                {{ pk_field[:name].id.stringify }}, pk_value.as(::DB::Any),
+                {{ pk_field[:name].id.stringify }},
+                  {% if pk_field[:is_enum] %}
+                    ::Prostore::Records.coerce_for_write(pk_value, {{ pk_field[:portable_type] }}, {{ pk_field[:enum_naming] }}),
+                  {% else %}
+                    ::Prostore::Records.coerce_for_write(pk_value, {{ pk_field[:portable_type] }}),
+                  {% end %}
               )
+              @__prostore_persisted = false
             end
           {% end %}
         {% end %}
@@ -606,7 +658,7 @@ module Prostore
       conn = ::Prostore.default_connection
       ::Prostore::Query::Builder(T).new(
         table: model_class.prostore_table_name,
-        field_names: model_class.prostore_schema.fields.map(&.name),
+        field_names: model_class.__prostore_field_names,
         materializer: ->(rs : ::DB::ResultSet) { model_class.__prostore_load_from_rs(rs) },
         adapter: conn.adapter,
         db: conn.db,

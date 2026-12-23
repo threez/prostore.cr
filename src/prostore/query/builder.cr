@@ -48,7 +48,7 @@ module Prostore
       end
 
       def where(predicate : AST::Predicate) : Builder(T)
-        new_preds = @plan.predicates.dup << predicate
+        new_preds = @plan.predicates.dup << resolve(predicate)
         with_plan(@plan.copy_with(predicates: new_preds))
       end
 
@@ -132,7 +132,7 @@ module Prostore
           raise Prostore::Error.new(
             "Ambiguous join between #{source_schema.table_name} and " \
             "#{target_schema.table_name}: #{total} foreign keys exist. " \
-            "Pass `fk: <tag>` to disambiguate."
+            "Pass `fk_tag: <tag>` to disambiguate."
           )
         end
 
@@ -201,11 +201,14 @@ module Prostore
       end
 
       def empty? : Bool
-        count.zero?
+        !exists?
       end
 
       def exists? : Bool
-        !empty?
+        rendered = Renderer.render_select(@table, @field_names, @plan, @adapter, exists_only: true)
+        found = false
+        @db.query_each(rendered.sql, args: rendered.args) { found = true }
+        found
       end
 
       # ----- internals -----
@@ -215,52 +218,76 @@ module Prostore
       end
 
       private def build_predicate(field : String, value) : AST::Predicate
+        predicate = case value
+                    when Nil
+                      AST::IsNull.new(field)
+                    when ::Range
+                      AST::RangePred.new(field, AST.value(value.begin), AST.value(value.end), value.excludes_end?)
+                    when Array
+                      AST::In.new(field, AST.values(value))
+                    when AST::Predicate
+                      value
+                    else
+                      AST::Eq.new(field, AST.value(value))
+                    end
+        resolve(predicate)
+      end
+
+      # Convert the values of a predicate to the form the column stores, the way
+      # `save` does. Only the builder knows the model, `Q` does not.
+      private def resolve(predicate : AST::Predicate) : AST::Predicate
+        case predicate
+        when AST::Eq
+          AST::Eq.new(predicate.field, bind(predicate.field, predicate.value))
+        when AST::Cmp
+          ordered = predicate.op != "!="
+          AST::Cmp.new(predicate.field, predicate.op, bind(predicate.field, predicate.value, ordered))
+        when AST::In
+          AST::In.new(predicate.field, predicate.values.map { |value| bind(predicate.field, value).as(AST::Value) })
+        when AST::RangePred
+          AST::RangePred.new(predicate.field, bind(predicate.field, predicate.low, ordered: true),
+            bind(predicate.field, predicate.high, ordered: true), predicate.exclusive_high?)
+        when AST::All
+          AST::All.new(predicate.predicates.map { |nested| resolve(nested).as(AST::Predicate) })
+        when AST::Any
+          AST::Any.new(predicate.predicates.map { |nested| resolve(nested).as(AST::Predicate) })
+        when AST::Not
+          AST::Not.new(resolve(predicate.predicate))
+        else
+          predicate
+        end
+      end
+
+      private def bind(field : String, value : AST::Value, ordered : Bool = false) : ::DB::Any
         case value
-        when Nil
-          AST::IsNull.new(field)
-        when ::Range
-          low = value.begin
-          high = value.end
-          exclusive = value.excludes_end?
-          AST::RangePred.new(
-            field,
-            low.nil? ? nil : coerce_value(field, low),
-            high.nil? ? nil : coerce_value(field, high),
-            exclusive
-          )
-        when Array
-          AST::In.new(field, value.map { |v| coerce_value(field, v) })
-        when AST::Predicate
+        when AST::EnumValue
+          bind_enum(field, value)
+        when ::BigDecimal
+          if ordered && !@adapter.orders_decimals?
+            raise Prostore::Error.new(
+              "Cannot compare #{@table}.#{field} by size with a BigDecimal: SQLite stores decimals " \
+              "as text and would compare them alphabetically"
+            )
+          end
+          value.to_s
+        else
           value
-        else
-          AST::Eq.new(field, coerce_value(field, value))
         end
       end
 
-      # Convert a query argument to its `DB::Any` wire form. Enum members
-      # are converted the way `save` converts them (ADR-0016/0017): the
-      # column's storage form is looked up in the model schema, so
-      # `where(color: Color::Red)` binds the wire name for `enum_string`
-      # columns and the integer for `enum_int` columns.
-      private def coerce_value(field : String, value) : ::DB::Any
-        if value.is_a?(::Enum)
-          coerce_enum(field, value)
-        else
-          value.as(::DB::Any)
-        end
-      end
-
-      private def coerce_enum(field : String, value : ::Enum) : ::DB::Any
+      # Enum members are bound as the wire name for `enum_string` columns and as
+      # the integer for `enum_int` columns (ADR-0016/0017).
+      private def bind_enum(field : String, value : AST::EnumValue) : ::DB::Any
         schema_field = T.prostore_schema.fields.find { |candidate| candidate.name == field }
         case schema_field.try(&.portable_type)
         when "enum_int"
-          value.value.to_i64.as(::DB::Any)
+          value.value
         when "enum_string"
-          member = schema_field.try(&.enum_members).try(&.find { |candidate| candidate.name == value.to_s })
-          (member ? member.wire_name : value.to_s).as(::DB::Any)
+          member = schema_field.try(&.enum_members).try(&.find { |candidate| candidate.name == value.name })
+          member ? member.wire_name : value.name
         else
           raise Prostore::Error.new(
-            "cannot compare #{@table}.#{field} with enum value #{value.class}.#{value}: " \
+            "cannot compare #{@table}.#{field} with enum value #{value.type}.#{value.name}: " \
             "the column is not an enum column"
           )
         end

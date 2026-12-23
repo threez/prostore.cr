@@ -134,12 +134,20 @@ module Prostore
           executor.exec(sql, *args).last_insert_id
         end
 
-        def insert_returning_id(executor : Executor, sql : String, args : Array) : Int64
+        def insert_returning_id(executor : Executor, sql : String, args : Array, id_column : String = "id") : Int64
           executor.exec(sql, args: args).last_insert_id
         end
 
         def placeholder(n : Int32) : String
           "?"
+        end
+
+        def unlimited_clause : String?
+          "LIMIT -1"
+        end
+
+        def orders_decimals? : Bool
+          false
         end
 
         def like_operator : String

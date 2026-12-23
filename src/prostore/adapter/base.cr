@@ -136,7 +136,8 @@ module Prostore
 
       # Array-args overload for callers that build their argument list
       # dynamically (e.g., the record-layer INSERT helper).
-      abstract def insert_returning_id(executor : Executor, sql : String, args : Array) : Int64
+      # `id_column` is the auto-increment column.
+      abstract def insert_returning_id(executor : Executor, sql : String, args : Array, id_column : String = "id") : Int64
 
       # The n-th positional parameter placeholder in the adapter's SQL
       # syntax. SQLite uses `?` (position-implicit). PostgreSQL uses
@@ -155,6 +156,15 @@ module Prostore
       # clause.  SQLite's `LIKE` is case-insensitive for ASCII by default;
       # PostgreSQL exposes `ILIKE` for the same purpose.
       abstract def like_operator : String
+
+      # What to write for OFFSET without LIMIT, if the database needs a LIMIT.
+      def unlimited_clause : String?
+      end
+
+      # Whether `<` and `>` compare decimal columns by value.
+      def orders_decimals? : Bool
+        true
+      end
 
       # Write a point-in-time backup to `dest` (an absolute file path).
       # SQLite uses `VACUUM INTO`; PostgreSQL shells out to `pg_dump`.

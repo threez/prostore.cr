@@ -271,9 +271,8 @@ User.top_in_tenant(42_i64).to_a
 User.recent(1.hour.ago).to_a
 ```
 
-Comparison predicates (`Q.lt`, `Q.gt`, `Q.lte`, `Q.gte`, `Q.ne`, `Q.in`,
-`Q.like`) are fully supported inside named query bodies. The macro walker
-extracts the field name from the predicate for index-coverage analysis.
+`Q` predicates can be used in named queries, also nested in `Q.all`, `Q.any` and
+`Q.not`. Their fields are part of the index check.
 
 At migrate time, every named query is validated: each filtered or sorted field
 must be covered by a declared index (ADR-0006 strict mode, left-prefix rule). A
@@ -481,6 +480,8 @@ user.save        # UPDATE
 user.destroy     # DELETE WHERE id = <pk>
 ```
 
+`save` raises if the row no longer exists. After `destroy`, `save` inserts the record again.
+
 ### Finding records
 
 ```crystal
@@ -518,6 +519,9 @@ User.where(score: 10...100)   # 10 <= score < 100
 # Array → IN (...)
 User.where(status: ["active", "pending"])
 
+# Enum, UUID, BigDecimal and JSON::Any values are converted like in `save`
+User.where(role: Role::Admin)
+
 # Nil → IS NULL
 User.where(deleted_at: nil)
 
@@ -539,7 +543,7 @@ User.where(id: id).where(token: token).where(status: "active")
 User.where(id: id, token: token, status: "active")
 ```
 
-Chain only when one of the predicates can't live in kwargs (e.g., `Q.gt`, `Q.or`,
+Chain only when one of the predicates can't live in kwargs (e.g., `Q.gt`, `Q.any`,
 `Q.not`).
 
 #### Ordering
@@ -573,6 +577,8 @@ FK-resolved join (automatically determines join columns from declared FKs):
 User.all.joins(Post).where(Prostore::Q.gt(:total, 100)).to_a
 ```
 
+A condition on a name that both tables have, such as `id`, refers to the queried model.
+
 If multiple FKs exist between two models, pass `fk_tag:` to disambiguate:
 
 ```crystal
@@ -604,9 +610,9 @@ Ranking and stop words differ between SQLite and PostgreSQL.
 - `each { |row| }` *(`Nil`)* — stream rows without building an array
 - `first` *(`T?`)* — first row or nil
 - `first!` *(`T`)* — first row, raises if none
-- `count` *(`Int64`)* — `SELECT COUNT(*)`
-- `empty?` *(`Bool`)* — `count.zero?`
-- `exists?` *(`Bool`)* — `!empty?`
+- `count` *(`Int64`)* — number of rows, within `limit` and `offset` if set
+- `exists?` *(`Bool`)* — whether there is a row; stops at the first one
+- `empty?` *(`Bool`)* — `!exists?`
 
 ### Predicates (Q module)
 
@@ -632,6 +638,8 @@ Q.not_null?(:deleted_at)       # deleted_at IS NOT NULL
 # Pattern match
 Q.like(:email, "%@example.com")
 
+# SQLite stores decimals as text, so `<`, `>` and ranges with a BigDecimal raise there
+
 # Value at a key path of a JSON::Any field (nil: missing or JSON null)
 Q.json_eq(:data, [:user, :email], "a@example.com")
 
@@ -648,7 +656,7 @@ User.where(
   Q.all(
     Q.eq(:tenant_id, 1_i64),
     Q.any(Q.eq(:status, "active"), Q.eq(:status, "trial")),
-    Q.not(Q.is_null(:email))
+    Q.not_null?(:email)
   )
 )
 ```
@@ -706,6 +714,14 @@ captured as Crystal values so `.new + .save` seeds the ivar before INSERT
 field 3, :active, Bool,   default: false,    backfill: false
 field 4, :count,  Int32,  default: 0,        backfill: 0
 field 5, :role,   String, default: "member", backfill: "member"
+```
+
+Enum fields take a member, and `BigDecimal` fields a number or a string:
+
+```crystal
+field 6, :state, State,      default: State::Open
+field 7, :perms, Perms,      default: Perms::Read | Perms::Write
+field 8, :price, BigDecimal, default: "9.99"
 ```
 
 ```crystal

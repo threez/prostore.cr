@@ -63,6 +63,20 @@ module Prostore
       end
     end
 
+    # ---- Defaults given as enum members or wire names ----------------------
+
+    # The SQL literal for `default: Color::Red`.
+    def enum_default_sql(value : ::Enum, portable_type : String, naming : Symbol) : String
+      wire = coerce_for_write(value, portable_type, naming)
+      wire.is_a?(String) ? "'#{wire.gsub("'", "''")}'" : wire.to_s
+    end
+
+    # The member that is stored as `wire`, for `default: "red"`.
+    def enum_from_wire(type : T.class, wire : String, naming : Symbol) : T forall T
+      T.values.find { |member| ::Prostore::Schema::NameConversion.apply(member.to_s, naming) == wire } ||
+        raise ::Prostore::Error.new("no #{T} member is stored as #{wire.inspect}")
+    end
+
     # ---- Type coercion at row-read time -----------------------------------
     #
     # SQLite returns these custom types as `String`/`Bytes`/`Nil`; Postgres
@@ -140,7 +154,7 @@ module Prostore
 
     # ---- Instance CRUD helpers --------------------------------------------
 
-    # INSERT a row from explicit column/value lists. If `auto_increment_pk`
+    # INSERT a row from explicit column/value lists. If `auto_increment_column`
     # is supplied, the column is omitted from the INSERT and the new ID is
     # returned via `adapter.insert_returning_id`. Otherwise the call returns
     # `nil` and the caller is responsible for whatever PK ergonomics fit.
@@ -149,32 +163,34 @@ module Prostore
                table : String,
                columns : Array(String),
                values : Array(::DB::Any),
-               auto_increment : Bool) : Int64?
+               auto_increment_column : String? = nil) : Int64?
       cols = columns.map { |col| adapter.quote_ident(col) }.join(", ")
       placeholders = (1..columns.size).map { |i| adapter.placeholder(i) }.join(", ")
-      sql = "INSERT INTO #{adapter.quote_ident(table)} (#{cols}) VALUES (#{placeholders})"
+      sql = "INSERT INTO #{adapter.quote_ident(table)} " +
+            (columns.empty? ? "DEFAULT VALUES" : "(#{cols}) VALUES (#{placeholders})")
 
-      if auto_increment
-        adapter.insert_returning_id(db, sql, args: values)
+      if auto_increment_column
+        adapter.insert_returning_id(db, sql, args: values, id_column: auto_increment_column)
       else
         db.exec(sql, args: values)
         nil
       end
     end
 
+    # Returns the number of rows with this primary key: 0 or 1.
     def update(adapter : Adapter::Base,
                db : DB::Database,
                table : String,
                columns : Array(String),
                values : Array(::DB::Any),
                pk_column : String,
-               pk_value : ::DB::Any) : Nil
+               pk_value : ::DB::Any) : Int64
       sets = columns.map_with_index { |col, idx| "#{adapter.quote_ident(col)} = #{adapter.placeholder(idx + 1)}" }.join(", ")
       sql = "UPDATE #{adapter.quote_ident(table)} SET #{sets} " \
             "WHERE #{adapter.quote_ident(pk_column)} = #{adapter.placeholder(values.size + 1)}"
       args = values.dup
       args << pk_value
-      db.exec(sql, args: args)
+      db.exec(sql, args: args).rows_affected
     end
 
     def delete(adapter : Adapter::Base,
