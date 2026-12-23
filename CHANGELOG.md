@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Added
 
 - Bulk writes: `update_all` and `delete_all` on queries, `Model.insert_all` and `Model.upsert_all` (ADR-0021).
