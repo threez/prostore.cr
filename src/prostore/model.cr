@@ -528,6 +528,8 @@ module Prostore
               \{{ instance }}.\{{ f[:name].id }} = ::Prostore::Records.read_uuid(\{{ rs }})
             \{% elsif pt == "decimal" %}
               \{{ instance }}.\{{ f[:name].id }} = ::Prostore::Records.read_decimal(\{{ rs }})
+            \{% elsif pt == "time" %}
+              \{{ instance }}.\{{ f[:name].id }} = ::Prostore::Records.read_time(\{{ rs }}, \{{ f[:ruby_type] }})
             \{% elsif pt == "json" %}
               ___json, ___raw = ::Prostore::Records.read_json_text(\{{ rs }})
               \{{ instance }}.\{{ f[:name].id }} = ___json
