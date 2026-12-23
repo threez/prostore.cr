@@ -56,7 +56,7 @@ module Prostore
         where_sql, args = build_filter_where(filter)
         ph_limit = @conn.adapter.placeholder(args.size + 1)
         ph_offset = @conn.adapter.placeholder(args.size + 2)
-        sql = "SELECT * FROM #{qt}#{where_sql} LIMIT #{ph_limit} OFFSET #{ph_offset}"
+        sql = "SELECT * FROM #{qt}#{where_sql}#{order_clause(table)} LIMIT #{ph_limit} OFFSET #{ph_offset}"
         all_args = args + [limit.as(::DB::Any), offset.as(::DB::Any)]
 
         col_names = [] of String
@@ -77,6 +77,13 @@ module Prostore
         end
 
         {col_names, rows}
+      end
+
+      # Without an order, pages can repeat or skip rows.
+      private def order_clause(table : String) : String?
+        columns = schema(table).columns.select(&.primary).map { |column| @conn.adapter.quote_ident(column.name) }
+        order = columns.empty? ? @conn.adapter.row_position : columns.join(", ")
+        order.try { |terms| " ORDER BY #{terms}" }
       end
 
       # Fetch a single row by its primary key value.

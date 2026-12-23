@@ -176,7 +176,8 @@ index <tag>, [:<col>, ...], **opts
 - `columns` *(required)* — array of symbol column names; order matters for composite index left-prefix rules
 - `unique:` — `true` to add `UNIQUE`; default `false`
 - `where:` — `SQL.expr("...")` partial-index predicate (PostgreSQL / SQLite)
-- `name:` — override the auto-generated name (`<table>_<col1>_..._idx`)
+- `name:` — override the auto-generated name (`<table>_<col1>_..._idx`).
+  Names of more than 63 bytes, the limit of PostgreSQL, are shortened to their beginning and a hash
 
 ```crystal
 index 1, [:email],              unique: true

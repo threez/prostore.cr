@@ -150,6 +150,10 @@ module Prostore
           "?"
         end
 
+        def row_position : String?
+          "rowid"
+        end
+
         def unlimited_clause : String?
           "LIMIT -1"
         end

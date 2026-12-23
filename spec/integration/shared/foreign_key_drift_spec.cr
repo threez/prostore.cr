@@ -150,12 +150,24 @@ BACKENDS.each do |backend|
         fd_migrate(conn)
         names = -> { conn.adapter.introspect_table("fd_child").foreign_keys.map(&.name).sort! }
         before = names.call
-        before.should contain(LONG_NAME[0, 63])
-        short = before.find!(&.!=(LONG_NAME[0, 63]))
+        long = Prostore::Schema::Identifier.shorten(LONG_NAME)
+        before.should contain(long)
+        short = before.find!(&.!=(long))
         conn.exec(%(ALTER TABLE fd_child RENAME CONSTRAINT "#{short}" TO renamed))
         2.times { fd_migrate(conn) }
         names.call.should eq(before)
         fd_migrations(conn).should eq(2)
+      end
+    end
+
+    it "accepts a long name that an older version did not shorten" do
+      backend.with_connection do |conn|
+        fd_migrate(conn)
+        long = Prostore::Schema::Identifier.shorten(LONG_NAME)
+        conn.exec(%(ALTER TABLE fd_child RENAME CONSTRAINT "#{long}" TO "#{LONG_NAME}"))
+        backend.exec(conn, "UPDATE prostore_schema SET current_name = ? WHERE kind = 'foreign_key' AND tag = 2", LONG_NAME)
+        fd_migrate(conn)
+        fd_migrations(conn).should eq(1)
       end
     end
   end

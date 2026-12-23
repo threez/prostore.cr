@@ -36,11 +36,11 @@ module Prostore
 
         rows_by_table = schema_rows.group_by(&.table_name)
         live_tables = {} of String => Adapter::LiveTable
+        live_table_names = rows_by_table.empty? ? [] of String : adapter.introspect_table_names(executor)
 
         rows_by_table.each do |table_name, rows|
           # If the managed table is missing entirely, that's drift we cannot
           # fix automatically (data is gone). Surface a clear error.
-          live_table_names = adapter.introspect_table_names(executor)
           unless live_table_names.includes?(table_name)
             raise Prostore::DriftError.new(
               "Managed table '#{table_name}' is missing from the database. " \
@@ -127,16 +127,17 @@ module Prostore
                                  live : Adapter::LiveTable,
                                  ops : Array(Diff::Operation::Any)) : Nil
         managed = rows.select { |row| row.kind == SchemaTable::KIND_INDEX }
-        live_by_name = live.indexes.to_h { |idx| {idx.name, idx} }
+        remaining = live.indexes.dup
 
         managed.each do |row|
-          live_idx = live_by_name[row.current_name]?
+          live_idx = find_index(row, remaining)
 
           if live_idx.nil?
             # Managed index disappeared from live state. Recreate.
             ops << Diff::Operation::AddIndex.new(table, row.to_index)
             next
           end
+          remaining.delete(live_idx)
 
           # Validate definition compatibility.
           stored_unique = row.index_unique || false
@@ -146,6 +147,15 @@ module Prostore
               "externally. Definition changes require a new tag (ADR-0005)."
             )
           end
+        end
+      end
+
+      # Names that PostgreSQL has cut can be the same for several rows, so the
+      # columns have to match as well.
+      private def find_index(row : SchemaTable::Row, indexes : Array(Adapter::LiveIndex)) : Adapter::LiveIndex?
+        indexes.find { |index| index.name == row.current_name } || indexes.find do |index|
+          Schema::Identifier.cut?(row.current_name, index.name) &&
+            (!row.to_index.btree? || index.columns == row.index_columns)
         end
       end
 
@@ -237,10 +247,8 @@ module Prostore
         expected == actual
       end
 
-      # PostgreSQL cuts names after 63 bytes.
       private def same_name?(row : SchemaTable::Row, fk : Adapter::LiveForeignKey) : Bool
-        return true if fk.name.empty? || fk.name == row.current_name
-        row.current_name.bytesize > 63 && fk.name.bytesize >= 60 && row.current_name.starts_with?(fk.name)
+        fk.name.empty? || Schema::Identifier.same?(row.current_name, fk.name)
       end
     end
   end

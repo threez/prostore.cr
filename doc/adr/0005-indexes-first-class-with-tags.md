@@ -43,6 +43,7 @@ Rules:
 - Composite, partial, and expression indexes all fit the same surface — the index DSL is structurally rich, not derived from per-field annotations.
 - Adds another tag space to manage alongside fields. Tooling can suggest the next available tag.
 - The library has a single place where it decides per-backend index strategy (concurrent vs blocking creation, for instance). The DSL itself does not need backend conditionals.
+- Names of more than 63 bytes are shortened to their beginning and a hash of the full name, on both databases. PostgreSQL would cut them, so that names could clash or not be found again.
 
 ## Alternatives Considered
 

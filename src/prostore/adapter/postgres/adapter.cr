@@ -133,6 +133,10 @@ module Prostore
           executor.scalar("#{sql} RETURNING #{quote_ident(id_column)}", args: args).as(Int64 | Int32).to_i64
         end
 
+        def row_position : String?
+          "ctid"
+        end
+
         def placeholder(n : Int32) : String
           "$#{n}"
         end
