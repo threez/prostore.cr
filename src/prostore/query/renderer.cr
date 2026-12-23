@@ -1,6 +1,7 @@
 require "db"
 require "../adapter/base"
 require "./ast"
+require "../sql_expr"
 
 module Prostore
   module Query
@@ -26,11 +27,12 @@ module Prostore
                              plan : Plan,
                              adapter : Adapter::Base,
                              count_only : Bool = false,
-                             exists_only : Bool = false) : Rendered
+                             exists_only : Bool = false,
+                             args : Array(::DB::Any) = [] of ::DB::Any) : Rendered
         # Counting has to happen after LIMIT and OFFSET were applied.
         count_page = count_only && !(plan.limit.nil? && plan.offset.nil?)
-        args = [] of ::DB::Any
-        param_index = 0
+        # A caller may have bound arguments before this part of the statement.
+        param_index = args.size
 
         next_placeholder = -> {
           param_index += 1
@@ -92,6 +94,50 @@ module Prostore
         io << ") AS prostore_page" if count_page
 
         Rendered.new(io.to_s, args)
+      end
+
+      # UPDATE all rows of the plan. An `SQL::Expr` is written as it is.
+      def self.render_update(table : String, fields : Array(String), plan : Plan, adapter : Adapter::Base,
+                             changes : Hash(String, ::DB::Any | SQL::Expr), primary_key : String?) : Rendered
+        args = [] of ::DB::Any
+        sets = changes.map do |name, value|
+          target = adapter.quote_ident(name)
+          next "#{target} = #{value.sql}" if value.is_a?(SQL::Expr)
+          args << value
+          "#{target} = #{adapter.placeholder(args.size)}"
+        end
+        sql = "UPDATE #{adapter.quote_ident(table)} SET #{sets.join(", ")}"
+        render_target(sql, table, fields, plan, adapter, primary_key, args)
+      end
+
+      # DELETE all rows of the plan.
+      def self.render_delete(table : String, fields : Array(String), plan : Plan, adapter : Adapter::Base,
+                             primary_key : String?) : Rendered
+        sql = "DELETE FROM #{adapter.quote_ident(table)}"
+        render_target(sql, table, fields, plan, adapter, primary_key, [] of ::DB::Any)
+      end
+
+      # Add the condition that selects the rows of the plan. Joins, search and
+      # paging are not portable in UPDATE and DELETE, so they go into a subquery.
+      private def self.render_target(sql : String, table : String, fields : Array(String), plan : Plan,
+                                     adapter : Adapter::Base, primary_key : String?,
+                                     args : Array(::DB::Any)) : Rendered
+        if plan.joins.empty? && plan.search.nil? && plan.limit.nil? && plan.offset.nil?
+          return Rendered.new(sql, args) if plan.predicates.empty?
+          next_index = args.size
+          next_placeholder = -> {
+            next_index += 1
+            adapter.placeholder(next_index)
+          }
+          column = ->(name : String) { qualified(adapter, table, name) }
+          conditions = plan.predicates.map { |pred| render_predicate(pred, args, next_placeholder, adapter, column) }
+          return Rendered.new("#{sql} WHERE #{conditions.join(" AND ")}", args)
+        end
+
+        key = primary_key || raise Prostore::Error.new(
+          "#{table} needs a primary key to change rows selected with joins, search, limit or offset")
+        rows = render_select(table, fields, plan.copy_with(selected_fields: [key]), adapter, args: args)
+        Rendered.new("#{sql} WHERE #{adapter.quote_ident(key)} IN (#{rows.sql})", args)
       end
 
       private def self.render_order(plan : Plan, table : String, adapter : Adapter::Base) : String?

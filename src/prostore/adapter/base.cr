@@ -139,6 +139,17 @@ module Prostore
       # `id_column` is the auto-increment column.
       abstract def insert_returning_id(executor : Executor, sql : String, args : Array, id_column : String = "id") : Int64
 
+      # Run an INSERT of `count` rows and return their ids in the order of the
+      # rows. Ids are assigned in that order, but RETURNING need not keep it.
+      def insert_returning_ids(executor : Executor, sql : String, args : Array, id_column : String,
+                               count : Int32) : Array(Int64)
+        ids = [] of Int64
+        executor.query_each("#{sql} RETURNING #{quote_ident(id_column)}", args: args) do |rs|
+          ids << rs.read(Int64 | Int32).to_i64
+        end
+        ids.sort!
+      end
+
       # The n-th positional parameter placeholder in the adapter's SQL
       # syntax. SQLite uses `?` (position-implicit). PostgreSQL uses
       # `$1, $2, …` (position-explicit). crystal-db does NOT translate

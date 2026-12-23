@@ -482,6 +482,29 @@ user.destroy     # DELETE WHERE id = <pk>
 
 `save` raises if the row no longer exists. After `destroy`, `save` inserts the record again.
 
+### Writing many rows
+
+```crystal
+# One statement each; both return the number of rows
+User.where(active: false).update_all(role: Role::Guest)
+Item.where(id: 1_i64).update_all(stock: Prostore::SQL.expr("stock - 1"))
+User.where(active: false).delete_all
+
+# Applies defaults and sets the ids, like `save`
+User.insert_all(users)
+
+# Insert, or update the row with the same key
+Setting.upsert_all(settings, on: :key)
+Setting.upsert_all(settings, on: :key, update: [:value])
+```
+
+- `insert_all` and `upsert_all` write all rows or none (ADR-0021).
+- `on:` is the primary key or the fields of a unique index without `where:`.
+- Without `update:`, all other fields of an existing row change. `update: [] of Symbol`
+  keeps existing rows as they are.
+- `upsert_all` does not set ids, and `update_all` and `delete_all` do not change records
+  in memory. Load them again if you need the new state.
+
 ### Finding records
 
 ```crystal

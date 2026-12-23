@@ -510,83 +510,139 @@ module Prostore
           # ---- Instance CRUD ----------------------------------------------
           {% pk_field = @type.constant("FIELDS").find { |field| field[:primary] } %}
           {% if pk_field %}
+            # The columns `save` and `insert_all` write. An auto-increment key is
+            # left to the database.
+            def self.__prostore_insert_columns : ::Array(::String)
+              [
+                {% for f in @type.constant("FIELDS") %}
+                  {% unless f[:primary] && f[:auto_increment] %}
+                    {{ f[:name].id.stringify }},
+                  {% end %}
+                {% end %}
+              ] of ::String
+            end
+
+            # Apply the defaults and return the values for
+            # `__prostore_insert_columns`.
+            protected def __prostore_insert_values : ::Array(::DB::Any)
+              # Evaluate Crystal-lambda defaults for any field that's
+              # still unset at INSERT time (ADR-0004 / ADR-0011 mechanism 2,
+              # new-row half). SQL.expr / symbol defaults are applied by
+              # the DB via the column DEFAULT clause; lambda defaults run
+              # here.
+              {% for f in @type.constant("FIELDS") %}
+                {% if f[:default_lambda] %}
+                  if @{{ f[:name].id }}.nil?
+                    {% if f[:default_lambda].is_a?(ProcLiteral) && f[:default_lambda].args.size == 0 %}
+                      @{{ f[:name].id }} = ({{ f[:default_lambda] }}).call.as({{ f[:ruby_type] }})
+                    {% else %}
+                      @{{ f[:name].id }} = ({{ f[:default_lambda] }}).call(self).as({{ f[:ruby_type] }})
+                    {% end %}
+                  end
+                {% end %}
+              {% end %}
+
+              # Seed scalar-literal defaults (Bool / Number / String). These
+              # are also emitted into the DDL DEFAULT clause for raw-SQL
+              # inserts that bypass the ORM, but the macro always lists
+              # every non-PK column in the INSERT — without this step the
+              # DDL DEFAULT is shadowed by the explicit NULL we'd bind from
+              # the unset ivar. Mirrors the lambda block above: nil means
+              # "use the declared default".
+              {% for f in @type.constant("FIELDS") %}
+                {% if f[:default_value] != nil %}
+                  if @{{ f[:name].id }}.nil?
+                    {% if f[:is_enum] && f[:default_value].is_a?(StringLiteral) %}
+                      @{{ f[:name].id }} = ::Prostore::Records.enum_from_wire({{ f[:enum_class_id].id }}, {{ f[:default_value] }}, {{ f[:enum_naming] }})
+                    {% elsif f[:is_enum] && f[:default_value].is_a?(NumberLiteral) %}
+                      @{{ f[:name].id }} = {{ f[:enum_class_id].id }}.from_value({{ f[:default_value] }})
+                    {% elsif f[:portable_type] == "decimal" && f[:default_value].is_a?(NumberLiteral) %}
+                      @{{ f[:name].id }} = ::BigDecimal.new({{ f[:default_sql] }})
+                    {% elsif f[:portable_type] == "decimal" %}
+                      @{{ f[:name].id }} = ::BigDecimal.new({{ f[:default_value] }})
+                    {% elsif f[:portable_type] == "uuid" %}
+                      @{{ f[:name].id }} = ::UUID.new({{ f[:default_value] }})
+                    {% elsif f[:portable_type] == "json" && f[:default_value].is_a?(StringLiteral) %}
+                      @{{ f[:name].id }} = ::JSON.parse({{ f[:default_value] }})
+                    {% else %}
+                      @{{ f[:name].id }} = {{ f[:default_value] }}
+                    {% end %}
+                  end
+                {% end %}
+              {% end %}
+
+              vals = [] of ::DB::Any
+              {% for f in @type.constant("FIELDS") %}
+                {% if f[:primary] && f[:auto_increment] %}
+                  # Auto-increment PK is omitted from INSERT.
+                {% else %}
+                  {% if f[:is_enum] %}
+                    vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }})
+                  {% else %}
+                    vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }})
+                  {% end %}
+                {% end %}
+              {% end %}
+              vals
+            end
+
+            protected def __prostore_mark_inserted(new_id : ::Int64?) : Nil
+              {% if pk_field[:auto_increment] %}
+                if new_id
+                  @{{ pk_field[:name].id }} = new_id.{{ pk_field[:portable_type] == "int32" ? "to_i32".id : "to_i64".id }}
+                end
+              {% end %}
+              @__prostore_persisted = true
+            end
+
+            protected def __prostore_complete? : ::Bool
+              @__prostore_loaded.nil?
+            end
+
+            # Insert new records with as few statements as possible, all or none
+            # (ADR-0021). Like `save`, it applies defaults and sets the ids.
+            def self.insert_all(records : ::Array(self)) : ::Array(self)
+              if records.any?(&.persisted?)
+                raise ::Prostore::Error.new("Cannot insert {{ @type.name }} records that are already saved")
+              end
+              ids = ::Prostore::Records.insert_all(
+                ::Prostore.default_connection, prostore_table_name,
+                __prostore_insert_columns, records.map(&.__prostore_insert_values),
+                {{ pk_field[:auto_increment] ? pk_field[:name].id.stringify : nil }},
+              )
+              records.each_with_index { |record, index| record.__prostore_mark_inserted(ids[index]?) }
+              records
+            end
+
+            # Insert records, or update the rows that have the same values in the
+            # `on` fields, all or none (ADR-0021). `on` is the primary key or the
+            # fields of a unique index. `update` limits which fields of an existing
+            # row change; an empty list keeps the row. Returns the number of
+            # written rows. The records themselves do not change: load them again
+            # to get their ids.
+            def self.upsert_all(records : ::Array(self), on, update = nil) : ::Int64
+              unless records.all?(&.__prostore_complete?)
+                raise ::Prostore::Error.new("Cannot upsert {{ @type.name }} records that were loaded with `select`")
+              end
+              ::Prostore::Records.upsert_all(
+                ::Prostore.default_connection, prostore_schema,
+                __prostore_insert_columns, records.map(&.__prostore_insert_values),
+                on: ::Prostore::Records.field_names(on),
+                update: update.nil? ? nil : ::Prostore::Records.field_names(update),
+              )
+            end
+
             # INSERT (not yet persisted) or UPDATE (already persisted).
             def save : self
               conn = ::Prostore.default_connection
 
               if !@__prostore_persisted
-                # Evaluate Crystal-lambda defaults for any field that's
-                # still unset at INSERT time (ADR-0004 / ADR-0011 mechanism 2,
-                # new-row half). SQL.expr / symbol defaults are applied by
-                # the DB via the column DEFAULT clause; lambda defaults run
-                # here.
-                {% for f in @type.constant("FIELDS") %}
-                  {% if f[:default_lambda] %}
-                    if @{{ f[:name].id }}.nil?
-                      {% if f[:default_lambda].is_a?(ProcLiteral) && f[:default_lambda].args.size == 0 %}
-                        @{{ f[:name].id }} = ({{ f[:default_lambda] }}).call.as({{ f[:ruby_type] }})
-                      {% else %}
-                        @{{ f[:name].id }} = ({{ f[:default_lambda] }}).call(self).as({{ f[:ruby_type] }})
-                      {% end %}
-                    end
-                  {% end %}
-                {% end %}
-
-                # Seed scalar-literal defaults (Bool / Number / String). These
-                # are also emitted into the DDL DEFAULT clause for raw-SQL
-                # inserts that bypass the ORM, but the macro always lists
-                # every non-PK column in the INSERT — without this step the
-                # DDL DEFAULT is shadowed by the explicit NULL we'd bind from
-                # the unset ivar. Mirrors the lambda block above: nil means
-                # "use the declared default".
-                {% for f in @type.constant("FIELDS") %}
-                  {% if f[:default_value] != nil %}
-                    if @{{ f[:name].id }}.nil?
-                      {% if f[:is_enum] && f[:default_value].is_a?(StringLiteral) %}
-                        @{{ f[:name].id }} = ::Prostore::Records.enum_from_wire({{ f[:enum_class_id].id }}, {{ f[:default_value] }}, {{ f[:enum_naming] }})
-                      {% elsif f[:is_enum] && f[:default_value].is_a?(NumberLiteral) %}
-                        @{{ f[:name].id }} = {{ f[:enum_class_id].id }}.from_value({{ f[:default_value] }})
-                      {% elsif f[:portable_type] == "decimal" && f[:default_value].is_a?(NumberLiteral) %}
-                        @{{ f[:name].id }} = ::BigDecimal.new({{ f[:default_sql] }})
-                      {% elsif f[:portable_type] == "decimal" %}
-                        @{{ f[:name].id }} = ::BigDecimal.new({{ f[:default_value] }})
-                      {% elsif f[:portable_type] == "uuid" %}
-                        @{{ f[:name].id }} = ::UUID.new({{ f[:default_value] }})
-                      {% elsif f[:portable_type] == "json" && f[:default_value].is_a?(StringLiteral) %}
-                        @{{ f[:name].id }} = ::JSON.parse({{ f[:default_value] }})
-                      {% else %}
-                        @{{ f[:name].id }} = {{ f[:default_value] }}
-                      {% end %}
-                    end
-                  {% end %}
-                {% end %}
-
-                cols = [] of ::String
-                vals = [] of ::DB::Any
-                {% for f in @type.constant("FIELDS") %}
-                  {% if f[:primary] && f[:auto_increment] %}
-                    # Auto-increment PK is omitted from INSERT.
-                  {% else %}
-                    cols << {{ f[:name].id.stringify }}
-                    {% if f[:is_enum] %}
-                      vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }})
-                    {% else %}
-                      vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }})
-                    {% end %}
-                  {% end %}
-                {% end %}
-
-                new_id = ::Prostore::Records.insert(
+                values = __prostore_insert_values
+                __prostore_mark_inserted(::Prostore::Records.insert(
                   conn.adapter, conn.executor, self.class.prostore_table_name,
-                  cols, vals,
+                  self.class.__prostore_insert_columns, values,
                   {{ pk_field[:auto_increment] ? pk_field[:name].id.stringify : nil }},
-                )
-                {% if pk_field[:auto_increment] %}
-                  if new_id
-                    @{{ pk_field[:name].id }} = new_id.{{ pk_field[:portable_type] == "int32" ? "to_i32".id : "to_i64".id }}
-                  end
-                {% end %}
-                @__prostore_persisted = true
+                ))
               else
                 pk_value = @{{ pk_field[:name].id }}
                 if pk_value.nil?
