@@ -25,7 +25,10 @@ module Prostore
                              fields : Array(String),
                              plan : Plan,
                              adapter : Adapter::Base,
-                             count_only : Bool = false) : Rendered
+                             count_only : Bool = false,
+                             exists_only : Bool = false) : Rendered
+        # Counting has to happen after LIMIT and OFFSET were applied.
+        count_page = count_only && !(plan.limit.nil? && plan.offset.nil?)
         args = [] of ::DB::Any
         param_index = 0
 
@@ -34,9 +37,19 @@ module Prostore
           adapter.placeholder(param_index)
         }
 
+        # A field of this model is qualified, so that it cannot clash with a
+        # joined table. Other names may belong to the joined table.
+        own_fields = fields.to_set
+        column = ->(name : String) {
+          own_fields.includes?(name) ? qualified(adapter, table, name) : adapter.quote_ident(name)
+        }
+
         io = IO::Memory.new
+        io << "SELECT COUNT(*) FROM (" if count_page
         io << "SELECT "
-        if count_only
+        if count_page || exists_only
+          io << "1"
+        elsif count_only
           io << "COUNT(*)"
         else
           effective_fields = plan.selected_fields || fields
@@ -63,27 +76,44 @@ module Prostore
         if condition = search.try(&.condition)
           conditions << condition
         end
-        plan.predicates.each { |pred| conditions << render_predicate(pred, args, next_placeholder, adapter) }
+        plan.predicates.each { |pred| conditions << render_predicate(pred, args, next_placeholder, adapter, column) }
         io << " WHERE " << conditions.join(" AND ") unless conditions.empty?
 
-        if !plan.orderings.empty?
-          io << " ORDER BY "
-          io << plan.orderings.map { |ordering| qualified(adapter, table, ordering.field) + (ordering.desc ? " DESC" : " ASC") }.join(", ")
-        elsif !count_only && (order = search.try(&.order))
-          io << " ORDER BY " << order
+        # The order does not change how many rows there are, and PostgreSQL rejects
+        # it next to COUNT(*).
+        unless count_only || exists_only
+          order = render_order(plan, table, adapter) || search.try(&.order)
+          io << " ORDER BY " << order if order
         end
 
-        if l = plan.limit
-          io << " LIMIT " << next_placeholder.call
-          args << l.as(::DB::Any)
-        end
-
-        if o = plan.offset
-          io << " OFFSET " << next_placeholder.call
-          args << o.as(::DB::Any)
-        end
+        limit = plan.limit
+        limit = Math.min(limit || 1, 1) if exists_only
+        render_page(io, limit, plan.offset, adapter, args, next_placeholder)
+        io << ") AS prostore_page" if count_page
 
         Rendered.new(io.to_s, args)
+      end
+
+      private def self.render_order(plan : Plan, table : String, adapter : Adapter::Base) : String?
+        return if plan.orderings.empty?
+        plan.orderings.join(", ") do |ordering|
+          qualified(adapter, table, ordering.field) + (ordering.desc ? " DESC" : " ASC")
+        end
+      end
+
+      private def self.render_page(io : IO, limit : Int32?, offset : Int32?, adapter : Adapter::Base,
+                                   args : Array(::DB::Any), next_placeholder : -> String) : Nil
+        if limit
+          io << " LIMIT " << next_placeholder.call
+          args << limit.as(::DB::Any)
+        elsif offset && (unlimited = adapter.unlimited_clause)
+          io << ' ' << unlimited
+        end
+
+        if offset
+          io << " OFFSET " << next_placeholder.call
+          args << offset.as(::DB::Any)
+        end
       end
 
       private def self.render_search(search : AST::Search, table : String, adapter : Adapter::Base,
@@ -98,60 +128,70 @@ module Prostore
         "#{adapter.quote_ident(table)}.#{adapter.quote_ident(column)}"
       end
 
+      private def self.db_value(value : AST::Value) : ::DB::Any
+        case value
+        when AST::EnumValue, ::BigDecimal
+          raise Prostore::Error.new("predicate value #{value} was not converted for its column")
+        else
+          value
+        end
+      end
+
       def self.render_predicate(p : AST::Predicate,
                                 args : Array(::DB::Any),
                                 next_placeholder : -> String,
-                                adapter : Adapter::Base) : String
+                                adapter : Adapter::Base,
+                                column : String -> String) : String
         case p
         when AST::Eq
-          args << p.value
-          "#{adapter.quote_ident(p.field)} = #{next_placeholder.call}"
+          args << db_value(p.value)
+          "#{column.call(p.field)} = #{next_placeholder.call}"
         when AST::Cmp
-          args << p.value
-          "#{adapter.quote_ident(p.field)} #{p.op} #{next_placeholder.call}"
+          args << db_value(p.value)
+          "#{column.call(p.field)} #{p.op} #{next_placeholder.call}"
         when AST::In
           if p.values.empty?
             "1 = 0" # IN () with empty list: never matches
           else
             placeholders = p.values.map do |v|
-              args << v
+              args << db_value(v)
               next_placeholder.call
             end
-            "#{adapter.quote_ident(p.field)} IN (#{placeholders.join(", ")})"
+            "#{column.call(p.field)} IN (#{placeholders.join(", ")})"
           end
         when AST::RangePred
           parts = [] of String
           if low = p.low
-            args << low
-            parts << "#{adapter.quote_ident(p.field)} >= #{next_placeholder.call}"
+            args << db_value(low)
+            parts << "#{column.call(p.field)} >= #{next_placeholder.call}"
           end
           if high = p.high
-            args << high
+            args << db_value(high)
             op = p.exclusive_high? ? "<" : "<="
-            parts << "#{adapter.quote_ident(p.field)} #{op} #{next_placeholder.call}"
+            parts << "#{column.call(p.field)} #{op} #{next_placeholder.call}"
           end
           parts.empty? ? "1 = 1" : parts.join(" AND ")
         when AST::IsNull
-          "#{adapter.quote_ident(p.field)} IS#{p.negated? ? " NOT" : ""} NULL"
+          "#{column.call(p.field)} IS#{p.negated? ? " NOT" : ""} NULL"
         when AST::Like
           args << p.pattern.as(::DB::Any)
-          "#{adapter.quote_ident(p.field)} LIKE #{next_placeholder.call}"
+          "#{column.call(p.field)} LIKE #{next_placeholder.call}"
         when AST::JsonEq
-          adapter.render_json_eq(adapter.quote_ident(p.field), p.path, p.value, args, next_placeholder)
+          adapter.render_json_eq(column.call(p.field), p.path, p.value, args, next_placeholder)
         when AST::All
           if p.predicates.empty?
             "1 = 1"
           else
-            "(" + p.predicates.map { |pred| render_predicate(pred, args, next_placeholder, adapter) }.join(" AND ") + ")"
+            "(" + p.predicates.map { |pred| render_predicate(pred, args, next_placeholder, adapter, column) }.join(" AND ") + ")"
           end
         when AST::Any
           if p.predicates.empty?
             "1 = 0"
           else
-            "(" + p.predicates.map { |pred| render_predicate(pred, args, next_placeholder, adapter) }.join(" OR ") + ")"
+            "(" + p.predicates.map { |pred| render_predicate(pred, args, next_placeholder, adapter, column) }.join(" OR ") + ")"
           end
         when AST::Not
-          "NOT (" + render_predicate(p.predicate, args, next_placeholder, adapter) + ")"
+          "NOT (" + render_predicate(p.predicate, args, next_placeholder, adapter, column) + ")"
         else
           raise Prostore::Error.new("unknown predicate kind: #{p.class}")
         end

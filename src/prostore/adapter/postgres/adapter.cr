@@ -129,8 +129,8 @@ module Prostore
           executor.scalar(sql + " RETURNING id", *args).as(Int64)
         end
 
-        def insert_returning_id(executor : Executor, sql : String, args : Array) : Int64
-          executor.scalar(sql + " RETURNING id", args: args).as(Int64)
+        def insert_returning_id(executor : Executor, sql : String, args : Array, id_column : String = "id") : Int64
+          executor.scalar("#{sql} RETURNING #{quote_ident(id_column)}", args: args).as(Int64 | Int32).to_i64
         end
 
         def placeholder(n : Int32) : String
