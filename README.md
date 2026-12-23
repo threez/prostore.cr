@@ -636,6 +636,17 @@ Ranking and stop words differ between SQLite and PostgreSQL.
 - `count` *(`Int64`)* — number of rows, within `limit` and `offset` if set
 - `exists?` *(`Bool`)* — whether there is a row; stops at the first one
 - `empty?` *(`Bool`)* — `!exists?`
+- `pluck(:email, as: String)` *(`Array(String)`)* — the values of one field
+- `sum(:total, as: Int64)` *(`Int64`)* — 0 if there are no values
+- `avg(:total)` *(`Float64?`)*
+- `min(:total, as: Int64)`, `max(:total, as: Int64)` *(`Int64?`)*
+
+`as:` is the type to return. In `pluck`, a nullable field needs a nilable type such as
+`as: String?`. All of them respect conditions, joins, `limit` and `offset`.
+
+SQLite stores decimals as text, so `sum`, `min` and `max` raise for `BigDecimal` fields
+there. Use `pluck(:price, as: BigDecimal).sum`. `min` and `max` also raise for types
+without a common order, such as `Bool`, `UUID` and enums stored as strings.
 
 ### Predicates (Q module)
 
@@ -1059,7 +1070,9 @@ an index, etc.), the next `migrate` call detects the drift:
 - Managed index dropped — auto-fix: recreate
 - Managed index renamed externally — auto-fix: rename back
 - Managed index UNIQUE flag changed — **Error**: definition change requires a new tag
-- Unmanaged column, index, or table — tolerated
+- Managed foreign key dropped or renamed — auto-fix: recreate. This fails if rows violate it
+- Managed foreign key changed — **Error**: restore or drop it in the database
+- Unmanaged column, index, foreign key, or table — tolerated
 
 ---
 

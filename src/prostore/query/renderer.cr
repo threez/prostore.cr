@@ -28,7 +28,8 @@ module Prostore
                              adapter : Adapter::Base,
                              count_only : Bool = false,
                              exists_only : Bool = false,
-                             args : Array(::DB::Any) = [] of ::DB::Any) : Rendered
+                             args : Array(::DB::Any) = [] of ::DB::Any,
+                             aggregate : String? = nil) : Rendered
         # Counting has to happen after LIMIT and OFFSET were applied.
         count_page = count_only && !(plan.limit.nil? && plan.offset.nil?)
         # A caller may have bound arguments before this part of the statement.
@@ -49,23 +50,13 @@ module Prostore
         io = IO::Memory.new
         io << "SELECT COUNT(*) FROM (" if count_page
         io << "SELECT "
-        if count_page || exists_only
-          io << "1"
-        elsif count_only
-          io << "COUNT(*)"
-        else
-          effective_fields = plan.selected_fields || fields
-          io << effective_fields.map { |field| qualified(adapter, table, field) }.join(", ")
-        end
+        # Callers name at most one of the three.
+        aggregate = "1" if count_page || exists_only
+        aggregate ||= "COUNT(*)" if count_only
+        io << (aggregate || select_list(table, plan.selected_fields || fields, adapter))
         io << " FROM " << adapter.quote_ident(table)
 
-        plan.joins.each do |join|
-          io << " INNER JOIN " << adapter.quote_ident(join.target_table) << " ON "
-          conds = join.source_columns.zip(join.target_columns).map do |src, tgt|
-            "#{qualified(adapter, table, src)} = #{qualified(adapter, join.target_table, tgt)}"
-          end
-          io << conds.join(" AND ")
-        end
+        render_joins(io, table, plan.joins, adapter)
 
         # Rendered before WHERE, because SQLite's part is a join and `?`
         # arguments bind in textual order.
@@ -83,7 +74,7 @@ module Prostore
 
         # The order does not change how many rows there are, and PostgreSQL rejects
         # it next to COUNT(*).
-        unless count_only || exists_only
+        unless aggregate
           order = render_order(plan, table, adapter) || search.try(&.order)
           io << " ORDER BY " << order if order
         end
@@ -94,6 +85,18 @@ module Prostore
         io << ") AS prostore_page" if count_page
 
         Rendered.new(io.to_s, args)
+      end
+
+      # Apply an aggregate to one field. The block gets the quoted column.
+      def self.render_aggregate(table : String, fields : Array(String), plan : Plan, adapter : Adapter::Base,
+                                field : String, & : String -> String) : Rendered
+        if plan.limit.nil? && plan.offset.nil?
+          return render_select(table, fields, plan, adapter, aggregate: yield qualified(adapter, table, field))
+        end
+
+        # The order decides which rows are on the page, so it stays.
+        page = render_select(table, fields, plan.copy_with(selected_fields: [field]), adapter)
+        Rendered.new("SELECT #{yield adapter.quote_ident(field)} FROM (#{page.sql}) AS prostore_page", page.args)
       end
 
       # UPDATE all rows of the plan. An `SQL::Expr` is written as it is.
@@ -138,6 +141,20 @@ module Prostore
           "#{table} needs a primary key to change rows selected with joins, search, limit or offset")
         rows = render_select(table, fields, plan.copy_with(selected_fields: [key]), adapter, args: args)
         Rendered.new("#{sql} WHERE #{adapter.quote_ident(key)} IN (#{rows.sql})", args)
+      end
+
+      private def self.render_joins(io : IO, table : String, joins : Array(AST::Join), adapter : Adapter::Base) : Nil
+        joins.each do |join|
+          io << " INNER JOIN " << adapter.quote_ident(join.target_table) << " ON "
+          conds = join.source_columns.zip(join.target_columns).map do |src, tgt|
+            "#{qualified(adapter, table, src)} = #{qualified(adapter, join.target_table, tgt)}"
+          end
+          io << conds.join(" AND ")
+        end
+      end
+
+      private def self.select_list(table : String, fields : Array(String), adapter : Adapter::Base) : String
+        fields.map { |field| qualified(adapter, table, field) }.join(", ")
       end
 
       private def self.render_order(plan : Plan, table : String, adapter : Adapter::Base) : String?

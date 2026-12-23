@@ -49,6 +49,8 @@ At the start of a migration run, the library reads `prostore_schema`, queries li
 | Managed column has extra constraint not in model | **Error** (e.g., a `NOT NULL` we didn't apply) |
 | Managed index dropped or definition altered | Auto-fix: drop (if present) and re-create from model |
 | Managed index renamed externally | Auto-fix: rename back |
+| Managed foreign key dropped or renamed | Auto-fix: re-create, unless the model removes it. Fails if rows violate it |
+| Managed foreign key altered | **Error** (ADR-0012) |
 | Unmanaged column / index / table | Leave alone; report at startup |
 | Unmanaged object name collides with a desired tag | **Error** — operator must resolve |
 | `prostore_schema` missing | Treat as first run; re-discover and populate from live DB |

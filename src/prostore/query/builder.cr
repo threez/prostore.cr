@@ -226,6 +226,55 @@ module Prostore
         found
       end
 
+      # ----- single values -----
+
+      # The values of one field: `User.all.pluck(:email, as: String)`. A nullable
+      # field needs a nilable type, such as `as: String?`.
+      def pluck(field : Symbol | String, as type : V.class) : Array(V) forall V
+        definition = field_definition(field)
+        plan = @plan.copy_with(selected_fields: [definition.name])
+        rendered = Renderer.render_select(@table, @field_names, plan, adapter)
+        values = [] of V
+        db.query_each(rendered.sql, args: rendered.args) do |rs|
+          values << Records.read_value(rs, type, definition)
+        end
+        values
+      end
+
+      # The smallest value of a field, nil if there is none.
+      def min(field : Symbol | String, as type : V.class) : V? forall V
+        extreme("MIN", field, type)
+      end
+
+      # The largest value of a field, nil if there is none.
+      def max(field : Symbol | String, as type : V.class) : V? forall V
+        extreme("MAX", field, type)
+      end
+
+      # The sum of a numeric field, 0 if there are no values.
+      def sum(field : Symbol | String, as type : V.class) : V forall V
+        {% unless V < Int || V < Float || V == BigDecimal %}
+          {% raise "sum needs an integer type, a float type or BigDecimal for `as:`, not #{V}" %}
+        {% end %}
+        definition = numeric_field(field, "sum")
+        if definition.portable_type == "decimal" && !adapter.orders_decimals?
+          raise Prostore::Error.new(
+            "Cannot sum #{@table}.#{definition.name}: SQLite stores decimals as text and would add them as " \
+            "floating-point numbers. Use `pluck(:#{definition.name}, as: BigDecimal).sum`")
+        end
+        # PostgreSQL returns NUMERIC for the sum of BIGINT.
+        integer = !definition.portable_type.in?("decimal", "float32", "float64")
+        total = aggregate(definition, type) do |column|
+          integer ? "CAST(SUM(#{column}) AS BIGINT)" : "SUM(#{column})"
+        end
+        total || V.new(0)
+      end
+
+      # The average of a numeric field, nil if there are no values.
+      def avg(field : Symbol | String) : Float64?
+        aggregate(numeric_field(field, "avg"), Float64) { |column| "CAST(AVG(#{column}) AS DOUBLE PRECISION)" }
+      end
+
       # ----- bulk writes -----
 
       # Set columns of all matching rows with one statement and return how many
@@ -251,6 +300,45 @@ module Prostore
       end
 
       # ----- internals -----
+
+      # Types without an order that both databases support, or whose stored form
+      # is ordered differently from the values.
+      private UNORDERED = %w[bool uuid json bytes enum_string]
+
+      private def extreme(function : String, field : Symbol | String, type : V.class) : V? forall V
+        definition = field_definition(field)
+        portable_type = definition.portable_type
+        if portable_type.in?(UNORDERED) || portable_type.starts_with?("array_") ||
+           (portable_type == "decimal" && !adapter.orders_decimals?)
+          raise Prostore::Error.new(
+            "Cannot use #{function} on #{@table}.#{definition.name}: the database cannot order " \
+            "#{portable_type} values correctly")
+        end
+        aggregate(definition, type) { |column| "#{function}(#{column})" }
+      end
+
+      private def aggregate(definition : Schema::Field, type : V.class, & : String -> String) : V? forall V
+        rendered = Renderer.render_aggregate(@table, @field_names, @plan, adapter, definition.name) do |column|
+          yield column
+        end
+        result = nil
+        db.query_each(rendered.sql, args: rendered.args) do |rs|
+          result = Records.read_value(rs, V?, definition)
+        end
+        result
+      end
+
+      private def numeric_field(field : Symbol | String, function : String) : Schema::Field
+        definition = field_definition(field)
+        return definition if definition.portable_type.matches?(/\A(int|uint|float|decimal)/)
+        raise Prostore::Error.new("Cannot use #{function} on #{@table}.#{definition.name}: it is not a number")
+      end
+
+      private def field_definition(field : Symbol | String) : Schema::Field
+        name = field.to_s
+        T.prostore_schema.fields.find { |candidate| candidate.name == name } ||
+          raise Prostore::Error.new("#{@table} has no field #{name}")
+      end
 
       private def run(rendered : Renderer::Rendered) : Int64
         db.exec(rendered.sql, args: rendered.args).rows_affected

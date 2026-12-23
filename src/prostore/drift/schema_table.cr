@@ -63,6 +63,23 @@ module Prostore
             path: index_path,
           )
         end
+
+        # The foreign key this row describes.
+        def to_foreign_key : Schema::ForeignKey
+          Schema::ForeignKey.new(
+            tag: tag,
+            name: current_name,
+            columns: fk_columns || [] of String,
+            references_table: fk_references_table || "",
+            references_columns: fk_references_columns || [] of String,
+            on_delete: action(fk_on_delete),
+            on_update: action(fk_on_update),
+          )
+        end
+
+        private def action(name : String?) : Symbol
+          Schema::ACTIONS.find { |candidate| candidate.to_s == name } || :no_action
+        end
       end
 
       KIND_COLUMN      = "column"

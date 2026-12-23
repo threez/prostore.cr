@@ -152,6 +152,59 @@ module Prostore
       end
     end
 
+    # Read one value of `field` as the type the caller asked for.
+    def read_value(rs : ::DB::ResultSet, type : T.class, field : Schema::Field) : T forall T
+      {% begin %}
+      {% types = T.union_types.reject { |candidate| candidate == Nil } %}
+      {% raise "`as:` needs a single type, optionally nilable, not #{T}" unless types.size == 1 %}
+      {% base = types.first %}
+      value = {% if base == ::UUID %}
+                read_uuid(rs)
+              {% elsif base == ::BigDecimal %}
+                read_decimal(rs)
+              {% elsif base == ::JSON::Any %}
+                read_json(rs)
+              {% elsif base < ::Enum %}
+                read_enum(rs, {{ base }}, field)
+              {% elsif base < ::Array %}
+                read_array_json(rs).try { |json| {{ base }}.from_json(json) }
+              {% elsif base < ::Int || base < ::Float %}
+                read_number(rs, {{ base }}, field)
+              {% else %}
+                rs.read({{ base }}?)
+              {% end %}
+      {% if T.nilable? %}
+        value
+      {% else %}
+        value.nil? ? raise(::Prostore::Error.new("#{field.name} is NULL in some rows; use `as: #{T}?`")) : value
+      {% end %}
+      {% end %}
+    end
+
+    private def read_number(rs : ::DB::ResultSet, type : N.class, field : Schema::Field) : N? forall N
+      raw = rs.read
+      return if raw.nil?
+      return N.new(raw) if raw.is_a?(::Int)
+      {% if N < ::Float %}
+        return N.new(raw) if raw.is_a?(::Float)
+      {% end %}
+      raise ::Prostore::Error.new("#{field.name} contains a #{raw.class} and cannot be read as #{N}")
+    end
+
+    private def read_enum(rs : ::DB::ResultSet, type : E.class, field : Schema::Field) : E? forall E
+      case field.portable_type
+      when "enum_int"
+        read_int64(rs).try { |value| E.from_value(value) }
+      when "enum_string"
+        rs.read(::String?).try do |wire|
+          member = field.enum_members.try(&.find { |candidate| candidate.wire_name == wire })
+          E.parse(member ? member.name : wire)
+        end
+      else
+        raise ::Prostore::Error.new("#{field.name} is not an enum and cannot be read as #{E}")
+      end
+    end
+
     # ---- Instance CRUD helpers --------------------------------------------
 
     # INSERT a row from explicit column/value lists. If `auto_increment_column`
