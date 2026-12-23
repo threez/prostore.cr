@@ -2,6 +2,7 @@ require "../../spec_helper"
 require "uuid"
 require "big"
 require "json"
+require "file_utils"
 
 # Backend abstraction so the same spec body runs against SQLite (always)
 # and PostgreSQL (when `POSTGRES_URL` is set). Each shared spec iterates
@@ -13,15 +14,35 @@ require "json"
 
 INTEGRATION_SQLITE_URL = "sqlite3::memory:?max_pool_size=1&initial_pool_size=1&max_idle_pool_size=1"
 
+# A file with a pool of connections, as applications use it. The in-memory
+# database has a single connection, which hides mistakes between connections.
+INTEGRATION_SQLITE_FILE_URL = "sqlite3://DIRECTORY/spec.db?busy_timeout=5000&synchronous=off&initial_pool_size=3&max_pool_size=5&max_idle_pool_size=5"
+
 class TestBackend
   getter name : String
   getter url : String
+  @current_url : String? = nil
 
   def initialize(@name : String, @url : String)
   end
 
+  # The database of `with_connection`, for a spec that opens it a second time.
+  def current_url : String
+    @current_url || raise "Only available inside with_connection"
+  end
+
+  # Whether several connections can use the database.
+  def shared? : Bool
+    @url != INTEGRATION_SQLITE_URL
+  end
+
   def with_connection(&)
-    conn = Prostore::Connection.open(@url)
+    if @name == "sqlite file"
+      directory = File.tempname("prostore_spec")
+      Dir.mkdir(directory)
+    end
+    @current_url = url = @url.sub("DIRECTORY", directory.to_s)
+    conn = Prostore::Connection.open(url)
     begin
       reset_state(conn)
       Prostore.default_connection = conn
@@ -34,13 +55,14 @@ class TestBackend
         # Tolerate SQLite's deferred constraint exception at close.
         raise ex unless ex.message.try(&.includes?("constraint"))
       end
+      directory.try { |path| FileUtils.rm_rf(path) }
     end
   end
 
   def reset_state(conn : Prostore::Connection) : Nil
     case @name
-    when "sqlite"
-      # In-memory; fresh per connection. Nothing to do.
+    when .starts_with?("sqlite")
+      # Fresh per connection. Nothing to do.
     when "postgres"
       tables = [] of String
       conn.db.query_each("SELECT tablename FROM pg_tables WHERE schemaname = 'public'") do |rs|
@@ -97,7 +119,7 @@ BACKENDS = begin
              raise "PROSTORE_TEST_PG_ONLY requires POSTGRES_URL to be set"
     [TestBackend.new("postgres", pg_url)]
   else
-    list = [TestBackend.new("sqlite", INTEGRATION_SQLITE_URL)]
+    list = [TestBackend.new("sqlite", INTEGRATION_SQLITE_URL), TestBackend.new("sqlite file", INTEGRATION_SQLITE_FILE_URL)]
     if pg_url = ENV["POSTGRES_URL"]?
       list << TestBackend.new("postgres", pg_url)
     end

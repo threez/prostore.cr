@@ -930,6 +930,9 @@ field 2, :handle, String   # was :email; tag 2 unchanged
 ```
 
 One step: `ALTER TABLE users RENAME COLUMN email TO handle`. Data is preserved.
+Indexes and foreign keys on the field follow; use the new name in their declarations and
+keep their tags. A search index and the condition of a partial index are the exceptions:
+reserve the tag and declare the index with a new one.
 
 ### Remove a field
 
@@ -967,8 +970,8 @@ apply to new rows only. SQLite needs a table rebuild for this.
 
 ### Rename an index
 
-Change the `name:` option (or rename the columns — but columns must be reserved
-and re-added to change composition):
+Change the `name:` option. An index without one is renamed together with its fields. To
+index other fields, reserve the tag and add a new index:
 
 ```crystal
 index 1, [:email], unique: true, name: "users_email_unique"  # was "users_email_idx"

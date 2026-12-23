@@ -30,14 +30,14 @@ module Prostore
                   model_lookup : Hash(String, Prostore::Model.class) = {} of String => Prostore::Model.class,
                   & : DB::Connection ->) : Nil
         if !step.is_a?(Kind::CreateTable) && sqlite_rebuild?(step, adapter)
-          execute_sqlite_rebuild(conn, step.table_name) do |executor|
+          execute_sqlite_rebuild(adapter, conn, step.table_name) do |executor|
             run(adapter, executor, step, pk_lookup, model_lookup)
             yield executor
           end
         elsif Steps.requires_transaction?(step, adapter)
-          conn.transaction do |tx|
-            run(adapter, tx.connection, step, pk_lookup, model_lookup)
-            yield tx.connection
+          adapter.write_transaction(conn) do |executor|
+            run(adapter, executor, step, pk_lookup, model_lookup)
+            yield executor
           end
         else
           run(adapter, conn, step, pk_lookup, model_lookup)
@@ -66,7 +66,7 @@ module Prostore
       # rebuild's DROP TABLE implicitly deletes every row first, which fires
       # ON DELETE actions (CASCADE, SET NULL) in the referencing tables. The
       # pragma has no effect inside a transaction, so it is set around it.
-      private def execute_sqlite_rebuild(conn : DB::Connection, table : String, &) : Nil
+      private def execute_sqlite_rebuild(adapter : Prostore::Adapter::Base, conn : DB::Connection, table : String, &) : Nil
         enforced = foreign_keys_enforced?(conn)
         conn.exec("PRAGMA foreign_keys = OFF")
         if foreign_keys_enforced?(conn)
@@ -76,9 +76,9 @@ module Prostore
           )
         end
         begin
-          conn.transaction do |tx|
-            yield tx.connection
-            check_foreign_keys(tx.connection, table)
+          adapter.write_transaction(conn) do |executor|
+            yield executor
+            check_foreign_keys(executor, table)
           end
         ensure
           conn.exec("PRAGMA foreign_keys = ON") if enforced
@@ -249,6 +249,7 @@ module Prostore
           step.to_name, step.table_name, Drift::SchemaTable::KIND_COLUMN, step.tag,
         )
         rename_in_foreign_keys(adapter, executor, step)
+        rename_in_indexes(adapter, executor, step)
         rename_enum_check(adapter, executor, step) if adapter.is_a?(Prostore::Adapter::Postgres::Adapter)
       end
 
@@ -264,6 +265,17 @@ module Prostore
           references = references.try { |names| rename.call(names) } if row.fk_references_table == step.table_name
           next if columns == row.fk_columns && references == row.fk_references_columns
           Drift::SchemaTable.upsert(adapter, executor, row.copy_with(fk_columns: columns, fk_references_columns: references))
+        end
+      end
+
+      # So do indexes. A later step may create one again from this definition.
+      private def rename_in_indexes(adapter, executor, step : Kind::RenameColumn) : Nil
+        Drift::SchemaTable.for_table(adapter, executor, step.table_name).each do |row|
+          next unless row.kind == Drift::SchemaTable::KIND_INDEX
+          columns = row.index_columns
+          next unless columns && columns.includes?(step.from_name)
+          columns = columns.map { |name| name == step.from_name ? step.to_name : name }
+          Drift::SchemaTable.upsert(adapter, executor, row.copy_with(index_columns: columns))
         end
       end
 

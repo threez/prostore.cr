@@ -92,6 +92,16 @@ module Prostore
           end
         end
 
+        # A deferred transaction that has read something cannot wait for the write
+        # lock: SQLite reports "database is locked" at once, whatever the
+        # `busy_timeout`. So take the lock at the start.
+        def write_transaction(conn : DB::Connection, & : DB::Connection -> _) : Nil
+          exclusive_transaction(conn) do |executor|
+            yield executor
+            nil
+          end
+        end
+
         # The driver keeps every statement, and would raise the error of a failed
         # one (such as "database is locked") again when the connection is closed.
         # Resetting the statement clears it.

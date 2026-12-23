@@ -52,11 +52,14 @@ private def fd_replace(backend, conn, clause : String?) : Nil
     conn.exec(%(ALTER TABLE fd_child DROP CONSTRAINT "#{name}"))
     conn.exec(%(ALTER TABLE fd_child ADD CONSTRAINT "#{name}" #{clause})) if clause
   else
-    conn.exec("CREATE TABLE fd_new (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, parent_id INTEGER NOT NULL, " \
+    # On one connection: another one may still know the old tables.
+    conn.with_connection do |db|
+      db.exec("CREATE TABLE fd_new (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, parent_id INTEGER NOT NULL, " \
               "parent_code TEXT, FOREIGN KEY (parent_code) REFERENCES fd_parent (code)#{", #{clause}" if clause})")
-    conn.exec("INSERT INTO fd_new SELECT id, parent_id, parent_code FROM fd_child")
-    conn.exec("DROP TABLE fd_child")
-    conn.exec("ALTER TABLE fd_new RENAME TO fd_child")
+      db.exec("INSERT INTO fd_new SELECT id, parent_id, parent_code FROM fd_child")
+      db.exec("DROP TABLE fd_child")
+      db.exec("ALTER TABLE fd_new RENAME TO fd_child")
+    end
   end
 end
 

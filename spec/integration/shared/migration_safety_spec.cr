@@ -113,6 +113,39 @@ private class MsFkColumnRenamed < Prostore::Model
   foreign_key 1, [:owner_id], references: MsParent, on_delete: :restrict
 end
 
+private class MsIndexA < Prostore::Model
+  table_name "ms_index"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :a, String
+  field 3, :b, String
+  field 4, :data, JSON::Any?
+  index 1, [:a, :b], unique: true
+  index 2, [:a], name: "ms_custom"
+  json_index 3, :data, :k
+end
+
+private class MsIndexRenamed < Prostore::Model
+  table_name "ms_index"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :b, String
+  field 3, :a, String
+  field 4, :body, JSON::Any?
+  index 1, [:b, :a], unique: true
+  index 2, [:b], name: "ms_custom"
+  json_index 3, :body, :k
+end
+
+private class MsIndexOther < Prostore::Model
+  table_name "ms_index"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :b, String
+  field 3, :a, String
+  field 4, :body, JSON::Any?
+  index 1, [:a, :b], unique: true
+  index 2, [:b], name: "ms_custom"
+  json_index 3, :body, :k
+end
+
 private class MsDefaultA < Prostore::Model
   table_name "ms_default"
   field 1, :id, Int64, primary: true, auto_increment: true
@@ -273,6 +306,27 @@ BACKENDS.each do |backend|
         2.times { ms_migrate(conn, MsParent, MsFkColumnRenamed) }
         backend.query_one(conn, "SELECT fk_columns FROM prostore_schema WHERE kind = ?", "foreign_key", as: String)
           .should eq(%(["owner_id"]))
+      end
+    end
+
+    it "keeps the indexes of renamed columns" do
+      backend.with_connection do |conn|
+        ms_migrate(conn, MsIndexA)
+        2.times { ms_migrate(conn, MsIndexRenamed) }
+        backend.query_one(conn, "SELECT COUNT(*) FROM prostore_migration", as: Int64).should eq(2)
+        indexes = conn.adapter.introspect_table("ms_index").indexes
+        indexes.find!(&.name.==("ms_index_b_a_idx")).columns.should eq(["b", "a"])
+        indexes.find!(&.name.==("ms_custom")).columns.should eq(["b"])
+        indexes.size.should eq(3)
+
+        # Other columns are still refused.
+        expect_raises(Prostore::SchemaError, /Index tag 1 on ms_index: column set changed/) do
+          ms_migrate(conn, MsIndexOther)
+        end
+        # The stored definition is used to create a dropped index again.
+        conn.exec("DROP INDEX ms_custom")
+        ms_migrate(conn, MsIndexRenamed)
+        conn.adapter.introspect_table("ms_index").indexes.find!(&.name.==("ms_custom")).columns.should eq(["b"])
       end
     end
 
