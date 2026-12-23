@@ -121,6 +121,37 @@ BACKENDS.select(&.shared?).each do |backend|
       end
     end
 
+    it "lets transactions that read first wait for each other with immediate" do
+      backend.with_connection do |conn|
+        Prostore.migrate(conn, sc_models(ScParent))
+        ids = Array.new(4) do |index|
+          parent = ScParent.new
+          parent.name = "p#{index}"
+          parent.save.id
+        end
+
+        # Separate rows, because PostgreSQL does not lock what is only read.
+        errors = Channel(Exception?).new(4)
+        threads = ids.map_with_index do |id, index|
+          Fiber::ExecutionContext::Isolated.new("transaction-#{index}") do
+            25.times do
+              conn.transaction(immediate: true) do
+                record = ScParent.find(id)
+                record.count = record.count.as(Int64) + 1
+                record.save
+              end
+            end
+            errors.send(nil)
+          rescue ex
+            errors.send(ex)
+          end
+        end
+        Array.new(4) { errors.receive }.compact.should be_empty
+        threads.each(&.wait)
+        ScParent.all.pluck(:count, as: Int64).should eq([25, 25, 25, 25])
+      end
+    end
+
     it "migrates once if several runners start at the same time" do
       backend.with_connection do |conn|
         {sc_models(ScParent, ScChild), sc_models(ScParentNext, ScChild)}.each_with_index(1) do |models, count|

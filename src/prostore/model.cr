@@ -361,19 +361,74 @@ module Prostore
             end
           {% end %}
 
+          # The primary key in the form it is stored.
+          def __prostore_key : ::DB::Any
+            {% key_field = @type.constant("FIELDS").find { |field| field[:primary] } %}
+            {% if key_field && key_field[:is_enum] %}
+              ::Prostore::Records.coerce_for_write(@{{ key_field[:name].id }}, {{ key_field[:portable_type] }}, {{ key_field[:enum_naming] }})
+            {% elsif key_field %}
+              ::Prostore::Records.coerce_for_write(@{{ key_field[:name].id }}, {{ key_field[:portable_type] }})
+            {% end %}
+          end
+
           # The fields as they are stored in the database (ADR-0022). Values that
           # cannot change in place are kept as they are. JSON and arrays are kept
-          # as text and bytes as a hash, to notice changes inside of them.
+          # as text and bytes as a hash, to notice changes inside of them. The
+          # primary key is left out, because `save` does not write it.
+          #
+          # Every record has one, so it is kept small: a nilable number would take
+          # twice the space. One byte per field tells whether there is a value, and
+          # the fields are sorted by size to avoid gaps.
           struct ProstoreStored
-            {% for f in @type.constant("FIELDS") %}
-              {% text = f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
-              property {{ f[:name].id }} : {{ text ? "::String".id : (f[:portable_type] == "bytes" ? "::UInt64".id : f[:ruby_type]) }}? = nil
+            # `save` writes a field whose stored value is not known.
+            UNKNOWN = 0_u8
+            NULL    = 1_u8
+            VALUE   = 2_u8
+
+            {%
+              small = {"int32" => 1, "uint32" => 1, "float32" => 1, "enum_int" => 1, "enum_string" => 1,
+                       "int16" => 2, "uint16" => 2, "int8" => 3, "uint8" => 3, "bool" => 3}
+            %}
+            {% for size in [0, 1, 2, 3] %}
+              {% for f in @type.constant("FIELDS") %}
+                {% if !f[:primary] && (small[f[:portable_type]] || 0) == size %}
+                  {% text = f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
+                  {% type = text ? "::String".id : (f[:portable_type] == "bytes" ? "::UInt64".id : f[:ruby_type]) %}
+                  {% if type.stringify == "::String" || type.stringify == "String" %}
+                    @{{ f[:name].id }} : ::String? = nil
+                  {% else %}
+                    @{{ f[:name].id }} = uninitialized {{ type }}
+                  {% end %}
+
+                  def {{ f[:name].id }} : {{ type }}?
+                    @{{ f[:name].id }} if @state_{{ f[:name].id }} == VALUE
+                  end
+
+                  # Nil means NULL.
+                  def {{ f[:name].id }}=(value : {{ type }}?)
+                    if value.nil?
+                      @state_{{ f[:name].id }} = NULL
+                    else
+                      @{{ f[:name].id }} = value
+                      @state_{{ f[:name].id }} = VALUE
+                    end
+                  end
+
+                  def known_{{ f[:name].id }}? : ::Bool
+                    @state_{{ f[:name].id }} != UNKNOWN
+                  end
+
+                  def forget_{{ f[:name].id }} : ::Nil
+                    @state_{{ f[:name].id }} = UNKNOWN
+                  end
+                {% end %}
+              {% end %}
             {% end %}
 
-            # False if the stored value is not known. `save` writes it then.
-            # Declared together, because each would take 8 bytes between the values.
             {% for f in @type.constant("FIELDS") %}
-              property? known_{{ f[:name].id }} : ::Bool = false
+              {% unless f[:primary] %}
+                @state_{{ f[:name].id }} : ::UInt8 = UNKNOWN
+              {% end %}
             {% end %}
           end
 
@@ -384,14 +439,15 @@ module Prostore
             # Called when the field was read. `text` is what the database
             # returned for a JSON or array field, if it is available.
             protected def __prostore_remember_{{ f[:name].id }}(text : ::String? = nil) : ::Nil
-              {% if f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
+              {% if f[:primary] %}
+                # Not kept.
+              {% elsif f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
                 @__prostore_stored.{{ f[:name].id }} = text || @{{ f[:name].id }}.try(&.to_json)
               {% elsif f[:portable_type] == "bytes" %}
                 @__prostore_stored.{{ f[:name].id }} = @{{ f[:name].id }}.try(&.hash)
               {% else %}
                 @__prostore_stored.{{ f[:name].id }} = @{{ f[:name].id }}
               {% end %}
-              @__prostore_stored.known_{{ f[:name].id }} = true
             end
           {% end %}
 
@@ -399,14 +455,15 @@ module Prostore
           protected def __prostore_snapshot : ProstoreStored
             current = ProstoreStored.new
             {% for f in @type.constant("FIELDS") %}
-              {% if f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
+              {% if f[:primary] %}
+                # Not kept.
+              {% elsif f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
                 current.{{ f[:name].id }} = @{{ f[:name].id }}.try(&.to_json)
               {% elsif f[:portable_type] == "bytes" %}
                 current.{{ f[:name].id }} = @{{ f[:name].id }}.try(&.hash)
               {% else %}
                 current.{{ f[:name].id }} = @{{ f[:name].id }}
               {% end %}
-              current.known_{{ f[:name].id }} = true
             {% end %}
             current
           end
@@ -424,13 +481,17 @@ module Prostore
 
           private def __prostore_copy_stored(source : ProstoreStored, positions : ::Enumerable(::Int32)) : ::Nil
             positions.each do |position|
-              case position
               {% for f, position in @type.constant("FIELDS") %}
-              when {{ position }}
-                @__prostore_stored.{{ f[:name].id }} = source.{{ f[:name].id }}
-                @__prostore_stored.known_{{ f[:name].id }} = source.known_{{ f[:name].id }}?
+                {% unless f[:primary] %}
+                  if position == {{ position }}
+                    if source.known_{{ f[:name].id }}?
+                      @__prostore_stored.{{ f[:name].id }} = source.{{ f[:name].id }}
+                    else
+                      @__prostore_stored.forget_{{ f[:name].id }}
+                    end
+                  end
+                {% end %}
               {% end %}
-              end
             end
           end
 

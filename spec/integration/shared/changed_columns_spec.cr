@@ -101,6 +101,8 @@ BACKENDS.each do |backend|
           ->(task : CcTask) { task.due = Time.utc(2026, 1, 2); nil },
           ->(task : CcTask) { task.done = true; nil },
           ->(task : CcTask) { task.rename("y"); nil },
+          ->(task : CcTask) { task.ratio = nil; task.due = nil; nil },
+          ->(task : CcTask) { task.token = nil; task.price = nil; task.blob = nil; nil },
         ]
         values = ->(task : CcTask) {
           {task.title, task.count, task.note, task.tags, task.data, task.blob, task.price,

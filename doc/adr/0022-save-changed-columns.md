@@ -40,7 +40,7 @@ last read or written.
 - `save` without changes does not notice that the row was deleted.
 - Setting a field to the value it already had does not overwrite a newer value in
   the database. Use `update_all` to write it in any case.
-- A record needs more memory: 224 instead of 120 bytes for six simple fields, and
+- A record needs more memory: 184 instead of 120 bytes for six simple fields, and
   the text of JSON and arrays. Loading takes about as long as before on SQLite.
   Saving one changed field takes 28% less time.
 

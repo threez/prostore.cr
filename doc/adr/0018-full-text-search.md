@@ -38,6 +38,8 @@ Post.search(%(crystal "fast programs" compil*)).limit(20)
 - **Language** defaults to `:simple`, which does not stem. PostgreSQL accepts
   the name of any installed text search configuration.
 - **Rebuilds** on SQLite re-create all triggers of the table.
+- **Renames** of a field or the primary key keep the tag. FTS5 refers to columns by
+  name, so SQLite drops the index before the rename and builds it again.
 - **Drift**: an index that lost its FTS table or a trigger is recreated.
 
 ## Consequences

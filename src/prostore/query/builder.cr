@@ -190,6 +190,45 @@ module Prostore
         end
       end
 
+      # Yield all rows in the order of the primary key, reading `batch_size` of
+      # them at a time. Only one batch is in memory, also in a transaction, and no
+      # connection is in use while the block runs, so it can change the rows.
+      def find_each(batch_size : Int32 = 1000, & : T ->) : Nil
+        raise ArgumentError.new("batch_size must be positive") if batch_size < 1
+        key = primary_key || raise Prostore::Error.new("find_each needs a primary key on #{@table}")
+        unless @plan.orderings.empty? && @plan.limit.nil? && @plan.offset.nil?
+          raise Prostore::Error.new("find_each goes through all rows by primary key: remove order_by, limit and offset")
+        end
+        if (selected = @plan.selected_fields) && !selected.includes?(key)
+          raise Prostore::Error.new("find_each needs the primary key: add :#{key} to `select`")
+        end
+
+        page = order_by(key).limit(batch_size)
+        batch = page.to_a
+        until batch.empty?
+          # Read before the block can change the record.
+          last = batch.last.__prostore_key
+          full = batch.size == batch_size
+          batch.concat(rest_of(key, last, batch)) if full && !@plan.joins.empty?
+          batch.each { |record| yield record }
+          break unless full
+          batch = page.compare_key(key, ">", last).to_a
+        end
+      end
+
+      # A join can return a row several times. Those that did not fit into the
+      # batch would be skipped by the next one.
+      private def rest_of(key : String, last : ::DB::Any, batch : Array(T)) : Array(T)
+        seen = batch.count { |record| record.__prostore_key == last }
+        compare_key(key, "=", last).offset(seen).to_a
+      end
+
+      # `value` is already in the form the column stores.
+      protected def compare_key(key : String, op : String, value : ::DB::Any) : Builder(T)
+        predicates = @plan.predicates.dup << AST::Cmp.new(key, op, value)
+        with_plan(@plan.copy_with(predicates: predicates))
+      end
+
       private def materialize(rs : DB::ResultSet) : T
         if cols = @plan.selected_fields
           if pm = @partial_materializer

@@ -40,6 +40,9 @@ module Prostore
       # What to do after the commit, for each open transaction.
       getter commit_hooks = [] of Array(-> Nil)
 
+      # Whether the outermost open transaction was started with `immediate`.
+      property? immediate = false
+
       def initialize(@connection : DB::Connection)
       end
 
@@ -117,16 +120,22 @@ module Prostore
     #
     # An exception rolls back and is raised again, except `DB::Rollback`. A
     # nested call is a savepoint, so it can be rolled back on its own.
-    def transaction(& : DB::Transaction -> T) : T? forall T
+    #
+    # Use `immediate` if the block reads before it writes and other connections
+    # write to the same SQLite database. It waits for the write lock at the
+    # start. Without it, the first write fails with "database is locked" if
+    # another one is writing, whatever the `busy_timeout`. It has no effect on
+    # PostgreSQL.
+    def transaction(immediate : Bool = false, & : DB::Transaction -> T) : T? forall T
       if scope = scope?
-        return run_transaction(scope) { |tx| yield tx }
+        return run_transaction(scope, immediate) { |tx| yield tx }
       end
 
       @db.using_connection do |connection|
         scope = Scope.new(connection)
         @scopes_lock.synchronize { @scopes[Fiber.current] = scope }
         begin
-          run_transaction(scope) { |tx| yield tx }
+          run_transaction(scope, immediate) { |tx| yield tx }
         ensure
           @scopes_lock.synchronize { @scopes.delete(Fiber.current) }
         end
@@ -145,13 +154,23 @@ module Prostore
       end
     end
 
-    private def run_transaction(scope : Scope, & : DB::Transaction -> T) : T? forall T
+    private def run_transaction(scope : Scope, immediate : Bool, & : DB::Transaction -> T) : T? forall T
+      outer_transaction = scope.current?
+      if outer_transaction.nil?
+        scope.immediate = immediate
+      elsif immediate && !scope.immediate?
+        raise Prostore::Error.new(
+          "A nested transaction cannot be immediate: the lock is taken when the outermost one starts. " \
+          "Pass `immediate: true` there.")
+      end
+
       hooks = [] of -> Nil
       completed = false
       scope.commit_hooks << hooks
 
       result = begin
-        (scope.current? || scope.connection).transaction do |tx|
+        (outer_transaction || scope.connection).transaction do |tx|
+          @adapter.lock_for_writing(tx.connection) if immediate && outer_transaction.nil?
           scope.transactions << tx
           begin
             value = yield tx

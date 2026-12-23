@@ -233,9 +233,8 @@ module Prostore
           end
 
           stored_cols = row.index_columns || [] of String
-          # An index follows a renamed column. The full-text table of SQLite does
-          # not, so a search index needs a new tag.
-          stored_cols = renamed_columns(stored_cols, definition, rows) || stored_cols unless idx.search?
+          # An index follows a renamed column.
+          stored_cols = renamed_columns(stored_cols, definition, rows) || stored_cols
           desired_cols = idx.columns.map(&.to_s)
           if stored_cols != desired_cols
             raise Prostore::SchemaError.new(

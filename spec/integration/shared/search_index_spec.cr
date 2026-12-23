@@ -51,6 +51,22 @@ private class SearchTwo < Prostore::Model
   search_index 2, [:body]
 end
 
+private class SearchFieldsRenamed < Prostore::Model
+  table_name "search_doc"
+  field 1, :number, Int64, primary: true, auto_increment: true
+  field 2, :body, String
+  field 3, :title, String?
+  search_index 1, [:body, :title], language: :english, name: "docs_search"
+end
+
+private class SearchOtherField < Prostore::Model
+  table_name "search_doc"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :title, String
+  field 3, :body, String?
+  search_index 1, [:title], language: :english, name: "docs_search"
+end
+
 private def search_migrate(conn, model : Prostore::Model.class)
   Prostore::Migration::Runner.migrate(conn, [model] of Prostore::Model.class)
 end
@@ -126,6 +142,35 @@ BACKENDS.each do |backend|
         titles(SearchDoc.search("word").select(:title).where(Prostore::Q.ne(:title, "two"))).should eq(["one"])
         SearchDoc.search("word").count.should eq(2)
         SearchDoc.search("word").exists?.should be_true
+      end
+    end
+
+    # With a fixed name: renaming the index would build it again anyway.
+    it "follows renamed fields and a renamed key" do
+      backend.with_connection do |conn|
+        search_migrate(conn, SearchRenamed)
+        kept = add_doc("apple", "red")
+        changed = add_doc("pear", "green")
+        expect_raises(Prostore::SchemaError, /column set changed/) { search_migrate(conn, SearchOtherField) }
+
+        # Swaps both fields.
+        2.times { search_migrate(conn, SearchFieldsRenamed) }
+        conn.scalar("SELECT COUNT(*) FROM prostore_migration").should eq(2)
+        conn.adapter.introspect_table("search_doc").indexes.size.should eq(1)
+        SearchFieldsRenamed.search("apple red").first!.number.should eq(kept.id)
+
+        row = SearchFieldsRenamed.search("green").first!
+        {row.number, row.body, row.title}.should eq({changed.id, "pear", "green"})
+        row.title = "yellow"
+        row.save
+        SearchFieldsRenamed.search("green").count.should eq(0)
+        SearchFieldsRenamed.search("yellow pear").count.should eq(1)
+        row.destroy
+        SearchFieldsRenamed.search("pear").count.should eq(0)
+        if backend.name.starts_with?("sqlite")
+          # Compares the index with the rows of the table.
+          conn.exec("INSERT INTO docs_search(docs_search, rank) VALUES ('integrity-check', 1)")
+        end
       end
     end
 
