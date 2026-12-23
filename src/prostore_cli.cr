@@ -33,6 +33,8 @@ end
 url = ENV["DATABASE_URL"]? || die("DATABASE_URL is not set")
 conn = Prostore::Connection.open(url)
 
+failed = false
+
 begin
   case ARGV[0]?
   when "migrate"
@@ -61,6 +63,11 @@ begin
   else
     die(USAGE)
   end
+rescue ex : Prostore::Error
+  STDERR.puts ex.message
+  failed = true
 ensure
   conn.close
 end
+
+exit 1 if failed

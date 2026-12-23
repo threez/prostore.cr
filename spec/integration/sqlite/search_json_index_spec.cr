@@ -136,12 +136,12 @@ describe "SQLite search and JSON indexes" do
   it "upgrades bookkeeping written before index kinds existed" do
     with_sqlite_connection do |conn|
       fts_migrate(conn, FtsUnindexedPlain)
-      %w[index_kind index_language index_path].each do |col|
+      %w[index_kind index_language index_path not_null_pending].each do |col|
         conn.exec("ALTER TABLE prostore_schema DROP COLUMN #{col}")
       end
       conn.exec("UPDATE prostore_meta SET value = '3' WHERE key = 'schema_version'")
       fts_migrate(conn, FtsUnindexedPlain)
-      conn.scalar("SELECT value FROM prostore_meta WHERE key = 'schema_version'").should eq("4")
+      conn.scalar("SELECT value FROM prostore_meta WHERE key = 'schema_version'").should eq(Prostore::Migration::Internal::CURRENT_SCHEMA_VERSION.to_s)
       conn.scalar("SELECT COUNT(*) FROM prostore_migration").should eq(1)
     end
   end

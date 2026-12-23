@@ -81,6 +81,10 @@ module Prostore
           {kind: "alter_enum_members", params: {
             table_name: step.table_name, field: encode_field(step.field),
           }.to_json}
+        when Kind::AlterDefault
+          {kind: "alter_default", params: {
+            table_name: step.table_name, field: encode_field(step.field),
+          }.to_json}
         else
           raise Prostore::MigrationError.new("Unknown step kind: #{step.class}")
         end
@@ -127,6 +131,8 @@ module Prostore
           Kind::ResetSequence.new(params["table_name"].as_s, params["column_name"].as_s)
         when "alter_enum_members"
           Kind::AlterEnumMembers.new(params["table_name"].as_s, decode_field(params["field"]))
+        when "alter_default"
+          Kind::AlterDefault.new(params["table_name"].as_s, decode_field(params["field"]))
         else
           raise Prostore::MigrationError.new("Unknown step kind on resume: #{kind}")
         end

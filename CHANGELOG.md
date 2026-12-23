@@ -13,8 +13,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SQLite and a GIN index on PostgreSQL (ADR-0018).
 - JSON indexes: `json_index 2, :data, [:user, :email]` and `Q.json_eq(:data, [:user, :email], value)` (ADR-0019).
 
+### Changed
+
+- A changed `default:` is applied to the database. It was ignored before, so the first migration after upgrading may
+  catch up on earlier changes; on SQLite this rebuilds the table.
+- Changing the columns, target or actions of a foreign key raises `SchemaError` and asks for a new tag. It was ignored
+  before.
+- `prostore migrate abort` fails for finished and unknown migrations.
+
 ### Fixed
 
+- Columns can be removed together with their indexes and foreign keys in one release.
+- Column and index names can be reused or swapped in one release, for example to replace an index by one on the same
+  columns.
+- A crash can no longer leave an applied step marked as unfinished, or a migration without steps.
+- After aborting a migration that was adding a non-null column, the next migration finishes the column instead of
+  failing with `DriftError`.
+- Processes that boot at the same time plan only one migration, and a runner that lost its lease no longer changes the
+  state of the migration.
+- Crystal-lambda backfills work on tables with `Bool` and other converted fields and can return enums, `UUID` and
+  `BigDecimal`. A lambda that returns nil raises instead of looping forever.
+- Renaming an enum column on PostgreSQL also renames its `CHECK` constraint, so that members can be added later.
+- SQLite table rebuilds keep the `AUTOINCREMENT` counter, so ids of deleted rows are not reused.
 - `where(field: enum_value)` (also arrays and ranges of enum values) compiles and converts the value to
   the column's storage form, like `save` does: the wire name for `enum_string` columns, the integer for
   `enum_int` columns. Previously it failed with "can't cast ... to DB::Any".

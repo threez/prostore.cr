@@ -74,6 +74,24 @@ module Prostore
           "#{target} = #{next_placeholder.call}"
         end
 
+        # `BEGIN IMMEDIATE` takes the write lock at once. A plain `BEGIN` takes it
+        # with the first write, after another process may have planned as well.
+        def exclusive_transaction(conn : DB::Connection, & : DB::Connection -> T) : T forall T
+          conn.exec("BEGIN IMMEDIATE")
+          begin
+            result = yield conn
+            conn.exec("COMMIT")
+            result
+          rescue ex
+            begin
+              conn.exec("ROLLBACK")
+            rescue
+              # SQLite already rolled back; report the original error.
+            end
+            raise ex
+          end
+        end
+
         def column_type(portable : String) : String
           SQLite.affinity(portable)
         end

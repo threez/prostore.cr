@@ -57,7 +57,9 @@ module Prostore
           ops.concat(diff_table(definition, rows))
         end
 
-        ops
+        # Across tables: drop foreign keys before the columns and tables they
+        # need, create tables before foreign keys that reference them.
+        ops.sort_by { |op| phase(op) }
       end
 
       # Order new tables so a table is created after every table its foreign
@@ -99,54 +101,80 @@ module Prostore
         result
       end
 
+      private def phase(op : Operation::Any) : Int32
+        case op
+        when Operation::DropForeignKey then 0
+        when Operation::DropIndex      then 1
+        when Operation::CreateTable    then 2
+        when Operation::AddForeignKey  then 4
+        else                                3
+        end
+      end
+
       # Per-table diff. Visible for unit testing.
+      #
+      # Order: drop foreign keys, drop indexes, change columns, then rename and
+      # add indexes, add foreign keys. Nothing is dropped while something else
+      # needs it, and names are free before they are used again.
       def diff_table(definition : Schema::Definition,
                      rows : Array(Drift::SchemaTable::Row)) : Array(Operation::Any)
-        ops = [] of Operation::Any
-        diff_fields(definition, rows, ops)
-        diff_indexes(definition, rows, ops)
-        diff_foreign_keys(definition, rows, ops)
-        ops
+        dropped_fks, added_fks = diff_foreign_keys(definition, rows)
+        dropped_indexes, other_indexes = diff_indexes(definition, rows)
+        dropped_fks + dropped_indexes + diff_fields(definition, rows) + other_indexes + added_fks
       end
 
       # ---- internals --------------------------------------------------------
 
+      # Order of column changes:
+      #   1. add columns with a new name. Their backfill can read columns that
+      #      are dropped or renamed below.
+      #   2. rename columns. A dropped column whose name is used again is moved
+      #      out of the way first.
+      #   3. change enums and defaults, finish incomplete columns
+      #   4. add columns that reuse a name
+      #   5. drop columns, last: if a backfill fails, their data is still there
       private def diff_fields(definition : Schema::Definition,
-                              rows : Array(Drift::SchemaTable::Row),
-                              ops : Array(Operation::Any)) : Nil
+                              rows : Array(Drift::SchemaTable::Row)) : Array(Operation::Any)
+        table = definition.table_name
+        ops = [] of Operation::Any
         existing = rows.select { |row| row.kind == Drift::SchemaTable::KIND_COLUMN }
           .to_h { |row| {row.tag, row} }
         desired = definition.fields.to_h { |field| {field.tag, field} }
 
-        # Adds: in desired, not in existing.
-        desired.each do |tag, field|
-          unless existing.has_key?(tag)
-            ops << Operation::AddField.new(definition.table_name, field)
-          end
+        # Each drop must correspond to a `reserved` tag in the model — otherwise
+        # the model has lost track of a column without an explicit reservation.
+        dropped = existing.values.reject { |row| desired.has_key?(row.tag) }
+        dropped.each do |row|
+          next if definition.reserved_field_tags.includes?(row.tag)
+          raise Prostore::SchemaError.new(
+            "Field tag #{row.tag} (column '#{row.current_name}') exists in the database " \
+            "for table '#{table}' but is neither declared nor reserved " \
+            "in the model. Add `reserved #{row.tag}` to drop it (ADR-0002)."
+          )
         end
 
-        # Drops: in existing, not in desired. Each drop must correspond to a
-        # `reserved` tag in the model — otherwise the model has lost track of
-        # a column without an explicit reservation.
-        existing.each do |tag, row|
-          next if desired.has_key?(tag)
-          unless definition.reserved_field_tags.includes?(tag)
-            raise Prostore::SchemaError.new(
-              "Field tag #{tag} (column '#{row.current_name}') exists in the database " \
-              "for table '#{definition.table_name}' but is neither declared nor reserved " \
-              "in the model. Add `reserved #{tag}` to drop it (ADR-0002)."
-            )
+        existing_names = existing.values.map(&.current_name).to_set
+        added = definition.fields.reject { |field| existing.has_key?(field.tag) }
+        reusing, fresh = added.partition { |field| existing_names.includes?(field.name) }
+        fresh.each { |field| ops << Operation::AddField.new(table, field) }
+
+        desired_names = definition.fields.map(&.name).to_set
+        drops = dropped.map do |row|
+          name = row.current_name
+          if desired_names.includes?(name)
+            parked = "prostore_old_#{row.tag}"
+            ops << Operation::RenameField.new(table, row.tag, name, parked)
+            name = parked
           end
-          ops << Operation::DropField.new(definition.table_name, tag, row.current_name)
+          Operation::DropField.new(table, row.tag, name)
         end
 
-        # Renames: present in both, name differs.
-        desired.each do |tag, field|
+        renames = desired.compact_map do |tag, field|
           row = existing[tag]?
-          next unless row
-          if field.name.to_s != row.current_name
-            ops << Operation::RenameField.new(definition.table_name, tag, row.current_name, field.name.to_s)
-          end
+          {tag, row.current_name, field.name} if row && row.current_name != field.name
+        end
+        order_renames(renames).each do |(tag, from, to)|
+          ops << Operation::RenameField.new(table, tag, from, to)
         end
 
         # ADR-0016: enum member set has been extended (additive). The
@@ -166,18 +194,59 @@ module Prostore
             ops << Operation::AlterEnumMembers.new(definition.table_name, field)
           end
         end
+
+        desired.each do |tag, field|
+          row = existing[tag]?
+          next unless row
+          if row.not_null_pending && !field.nullable
+            ops << Operation::CompleteField.new(table, field)
+          elsif !row.has_default.nil? && default_of(row.default_sql) != default_of(field.default_sql)
+            ops << Operation::AlterDefault.new(table, field)
+          end
+        end
+
+        reusing.each { |field| ops << Operation::AddField.new(table, field) }
+        ops.concat(drops)
+        ops
       end
 
+      # `DEFAULT NULL` is the same as no default.
+      private def default_of(sql : String?) : String?
+        sql == "NULL" ? nil : sql
+      end
+
+      # Order {tag, from, to} renames so that every target name is free. A cycle
+      # (swapped names) goes through a temporary name.
+      private def order_renames(renames : Array({Int32, String, String})) : Array({Int32, String, String})
+        pending = renames.dup
+        ordered = [] of {Int32, String, String}
+        until pending.empty?
+          index = pending.index { |(_, _, to)| pending.none? { |(_, from, _)| from == to } }
+          if index
+            ordered << pending.delete_at(index)
+          else
+            tag, from, to = pending.shift
+            temporary = "prostore_tmp_#{tag}"
+            ordered << {tag, from, temporary}
+            pending << {tag, temporary, to}
+          end
+        end
+        ordered
+      end
+
+      # Returns the drops and the other operations.
       private def diff_indexes(definition : Schema::Definition,
-                               rows : Array(Drift::SchemaTable::Row),
-                               ops : Array(Operation::Any)) : Nil
+                               rows : Array(Drift::SchemaTable::Row)) : {Array(Operation::Any), Array(Operation::Any)}
+        drops = [] of Operation::Any
+        adds = [] of Operation::Any
+        others = [] of Operation::Any
         existing = rows.select { |row| row.kind == Drift::SchemaTable::KIND_INDEX }
           .to_h { |row| {row.tag, row} }
         desired = definition.indexes.to_h { |idx| {idx.tag, idx} }
 
         desired.each do |tag, idx|
           unless existing.has_key?(tag)
-            ops << Operation::AddIndex.new(definition.table_name, idx)
+            adds << Operation::AddIndex.new(definition.table_name, idx)
           end
         end
 
@@ -190,28 +259,31 @@ module Prostore
               "in the model. Add `reserved_index #{tag}` to drop it (ADR-0005)."
             )
           end
-          ops << Operation::DropIndex.new(definition.table_name, tag, row.current_name)
+          drops << Operation::DropIndex.new(definition.table_name, tag, row.current_name)
         end
 
-        desired.each do |tag, idx|
+        renames = desired.compact_map do |tag, idx|
           row = existing[tag]?
-          next unless row
-          if idx.name != row.current_name
-            ops << Operation::RenameIndex.new(definition.table_name, tag, row.current_name, idx.name)
-          end
+          {tag, row.current_name, idx.name} if row && row.current_name != idx.name
         end
+        order_renames(renames).each do |(tag, from, to)|
+          others << Operation::RenameIndex.new(definition.table_name, tag, from, to)
+        end
+        {drops, others + adds}
       end
 
+      # Returns the drops and the adds.
       private def diff_foreign_keys(definition : Schema::Definition,
-                                    rows : Array(Drift::SchemaTable::Row),
-                                    ops : Array(Operation::Any)) : Nil
+                                    rows : Array(Drift::SchemaTable::Row)) : {Array(Operation::Any), Array(Operation::Any)}
+        drops = [] of Operation::Any
+        adds = [] of Operation::Any
         existing = rows.select { |row| row.kind == Drift::SchemaTable::KIND_FOREIGN_KEY }
           .to_h { |row| {row.tag, row} }
         desired = definition.foreign_keys.to_h { |fk| {fk.tag, fk} }
 
         desired.each do |tag, fk|
           unless existing.has_key?(tag)
-            ops << Operation::AddForeignKey.new(definition.table_name, fk)
+            adds << Operation::AddForeignKey.new(definition.table_name, fk)
           end
         end
 
@@ -224,8 +296,9 @@ module Prostore
               "in the model. Add `reserved_foreign_key #{tag}` to drop it (ADR-0012)."
             )
           end
-          ops << Operation::DropForeignKey.new(definition.table_name, tag, row.current_name)
+          drops << Operation::DropForeignKey.new(definition.table_name, tag, row.current_name)
         end
+        {drops, adds}
       end
     end
   end

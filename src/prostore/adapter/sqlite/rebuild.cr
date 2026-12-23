@@ -61,6 +61,8 @@ module Prostore
             "SELECT #{old_exprs} FROM #{adapter.quote_ident(table)}"
           )
 
+          sequence = sequence_value(executor, table)
+
           # 3. Drop the old table. Indexes on it are dropped automatically.
           executor.exec("DROP TABLE #{adapter.quote_ident(table)}")
 
@@ -69,10 +71,26 @@ module Prostore
             "ALTER TABLE #{adapter.quote_ident(rebuild_table)} RENAME TO #{adapter.quote_ident(table)}"
           )
 
+          # Copying rows sets the sequence to the highest id still present. Keep the
+          # old value, so that ids of deleted rows are not used again.
+          if sequence
+            executor.exec("DELETE FROM sqlite_sequence WHERE name = ?", table)
+            executor.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", table, sequence)
+          end
+
           # 5. Re-create indexes and triggers.
           existing_indexes_sql.each do |sql|
             executor.exec(sql)
           end
+        end
+
+        # The AUTOINCREMENT high-water mark, or nil if the table has none.
+        private def sequence_value(executor, table : String) : Int64?
+          # SQLite creates sqlite_sequence with the first AUTOINCREMENT table.
+          exists = executor.query_one?(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'", as: Int64)
+          return if exists.nil?
+          executor.query_one?("SELECT seq FROM sqlite_sequence WHERE name = ?", table, as: Int64)
         end
 
         # Capture the CREATE statement of each non-PK index and each trigger of the

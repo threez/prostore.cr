@@ -54,6 +54,10 @@ module Prostore
           steps << Kind::DropForeignKey.new(op.table_name, op.tag, op.current_name)
         when Diff::Operation::AlterEnumMembers
           steps << Kind::AlterEnumMembers.new(op.table_name, op.field)
+        when Diff::Operation::AlterDefault
+          steps << Kind::AlterDefault.new(op.table_name, op.field)
+        when Diff::Operation::CompleteField
+          plan_population(op.table_name, op.field, steps)
         end
       end
 
@@ -81,11 +85,18 @@ module Prostore
         # Multi-phase path. Field is non-null and either has a distinct
         # SQL.expr backfill or a Crystal-lambda backfill.
         steps << Kind::AddColumnNullable.new(table, field)
+        plan_population(table, field, steps)
+      end
 
+      # Fill the NULLs of a column added as nullable, then tighten it.
+      private def plan_population(table : String, field : Schema::Field,
+                                  steps : Array(Kind::Any)) : Nil
         if field.has_backfill && field.backfill_sql
           steps << Kind::BackfillSqlExpr.new(table, field.name.to_s, field.backfill_sql || raise(Prostore::SchemaError.new("backfill_sql missing on field #{field.name}")))
         elsif field.has_lambda_backfill?
           steps << Kind::BackfillCrystalLambda.new(table, field.name.to_s, field.tag)
+        elsif default = field.default_sql
+          steps << Kind::BackfillSqlExpr.new(table, field.name.to_s, default)
         else
           # Validator should have caught this. Belt-and-suspenders.
           raise Prostore::SchemaError.new(

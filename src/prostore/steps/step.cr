@@ -78,13 +78,16 @@ module Prostore
       # the bookkeeping row.
       record AlterEnumMembers, table_name : String, field : Schema::Field
 
+      # Set or drop the column default. SQLite needs a table rebuild.
+      record AlterDefault, table_name : String, field : Schema::Field
+
       alias Any = CreateTable | DropTable |
                   AddColumn | DropColumn | RenameColumn |
                   AddIndex | DropIndex | RenameIndex |
                   AddColumnNullable | BackfillSqlExpr | BackfillCrystalLambda | ApplyNotNull |
                   AddForeignKey | DropForeignKey |
                   ResetSequence |
-                  AlterEnumMembers
+                  AlterEnumMembers | AlterDefault
     end
 
     # Whether this step kind must run inside a transaction.
