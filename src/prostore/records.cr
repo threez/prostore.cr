@@ -202,10 +202,13 @@ module Prostore
                             column_names : Array(String),
                             pk_column : String,
                             lambda : Hash(String, DB::Any) -> DB::Any,
-                            chunk_size : Int32 = DEFAULT_CHUNK_SIZE) : Nil
+                            chunk_size : Int32 = DEFAULT_CHUNK_SIZE,
+                            live_names : Hash(String, String) = {} of String => String) : Nil
       column_quoted = adapter.quote_ident(column)
       table_quoted = adapter.quote_ident(table)
-      pk_quoted = adapter.quote_ident(pk_column)
+      # Fields renamed in this migration still have their old column name here:
+      # renames run after adds. `live_names` maps the live name to the field name.
+      pk_quoted = adapter.quote_ident(live_names.key_for?(pk_column) || pk_column)
 
       loop do
         batch = [] of Hash(String, DB::Any)
@@ -215,8 +218,11 @@ module Prostore
           chunk_size
         ) do |rs|
           row = {} of String => DB::Any
-          column_names.each do |name|
-            row[name] = rs.read.as(DB::Any)
+          # Match by name: the live column order is not the declaration order.
+          rs.column_names.each do |live_name|
+            value = rs.read
+            name = live_names.empty? ? live_name : live_names[live_name]?
+            row[name] = value.as(DB::Any) if name && column_names.includes?(name)
           end
           batch << row
         end

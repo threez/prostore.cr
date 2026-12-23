@@ -347,13 +347,15 @@ browser.enum_columns("users")                     # => {"status" => EnumColumn{m
 browser.insert_row("users", {"name" => "Alice", "email" => nil})  # nil → NULL
 browser.update_cell("users", "id", "1", "name", "Bob")
 browser.update_cell("users", "id", "1", "email", nil)             # → NULL
+browser.update_row("users", "id", "1", {"name" => "Bob", "email" => nil})
 browser.delete_row("users", "id", "1")
 
 filter = Prostore::TUI::Filter.new("alice", ["name", "email"])
 ```
 
-`insert_row` and `update_cell` accept `String?` so the UI can write explicit
-NULLs. For inserts, omitting a key from the data hash leaves the database
+`insert_row`, `update_cell` and `update_row` accept `String?` so the UI can write explicit
+NULLs, and `Bytes` for binary columns, which the UI shows and edits as hex. For
+inserts, omitting a key from the data hash leaves the database
 default in place; passing `nil` writes explicit NULL.
 
 `Filter` produces a `WHERE col1 LIKE ? OR col2 LIKE ? OR …` fragment with

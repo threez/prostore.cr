@@ -52,6 +52,24 @@ module Prostore
         with_plan(@plan.copy_with(predicates: new_preds))
       end
 
+      # ----- full-text search -----
+
+      # Rows matching `query` in a `search_index`, best match first unless
+      # `order_by` is given (ADR-0018). All words must occur; `"two words"`
+      # matches a phrase and `wor*` a prefix. `index` is the tag to use when the
+      # model declares several search indexes.
+      def search(query : String, index : Int32? = nil) : Builder(T)
+        raise Prostore::Error.new("search can be used only once per query") if @plan.search
+        schema = T.prostore_schema
+        candidates = schema.indexes.select { |idx| idx.search? && (index.nil? || idx.tag == index) }
+        if candidates.size != 1
+          problem = candidates.empty? ? "no matching search_index" : "several search indexes; pass `index: <tag>`"
+          raise Prostore::Error.new("Cannot search #{@table}: #{problem}")
+        end
+        pk = schema.primary_key || raise Prostore::Error.new("Cannot search #{@table}: no primary key")
+        with_plan(@plan.copy_with(search: AST::Search.new(candidates.first, pk.name, SearchQuery.parse(query))))
+      end
+
       # ----- ordering / paging -----
 
       def order_by(field : Symbol | String, desc : Bool = false) : Builder(T)
@@ -206,16 +224,45 @@ module Prostore
           exclusive = value.excludes_end?
           AST::RangePred.new(
             field,
-            low.nil? ? nil : low.as(::DB::Any),
-            high.nil? ? nil : high.as(::DB::Any),
+            low.nil? ? nil : coerce_value(field, low),
+            high.nil? ? nil : coerce_value(field, high),
             exclusive
           )
         when Array
-          AST::In.new(field, value.map(&.as(::DB::Any)))
+          AST::In.new(field, value.map { |v| coerce_value(field, v) })
         when AST::Predicate
           value
         else
-          AST::Eq.new(field, value.as(::DB::Any))
+          AST::Eq.new(field, coerce_value(field, value))
+        end
+      end
+
+      # Convert a query argument to its `DB::Any` wire form. Enum members
+      # are converted the way `save` converts them (ADR-0016/0017): the
+      # column's storage form is looked up in the model schema, so
+      # `where(color: Color::Red)` binds the wire name for `enum_string`
+      # columns and the integer for `enum_int` columns.
+      private def coerce_value(field : String, value) : ::DB::Any
+        if value.is_a?(::Enum)
+          coerce_enum(field, value)
+        else
+          value.as(::DB::Any)
+        end
+      end
+
+      private def coerce_enum(field : String, value : ::Enum) : ::DB::Any
+        schema_field = T.prostore_schema.fields.find { |candidate| candidate.name == field }
+        case schema_field.try(&.portable_type)
+        when "enum_int"
+          value.value.to_i64.as(::DB::Any)
+        when "enum_string"
+          member = schema_field.try(&.enum_members).try(&.find { |candidate| candidate.name == value.to_s })
+          (member ? member.wire_name : value.to_s).as(::DB::Any)
+        else
+          raise Prostore::Error.new(
+            "cannot compare #{@table}.#{field} with enum value #{value.class}.#{value}: " \
+            "the column is not an enum column"
+          )
         end
       end
     end

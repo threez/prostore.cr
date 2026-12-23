@@ -1,9 +1,17 @@
 require "db"
 require "../schema"
 require "./live_state"
+require "../query/ast"
 
 module Prostore
   module Adapter
+    # The SQL parts of a full-text search: an optional join, an optional WHERE
+    # condition and the ordering by relevance.
+    record SearchSQL,
+      join : String? = nil,
+      condition : String? = nil,
+      order : String? = nil
+
     # Abstract backend adapter (ADR-0007).
     #
     # Implementations: SQLite (`Prostore::Adapter::SQLite::Adapter`) and
@@ -39,6 +47,32 @@ module Prostore
 
       abstract def render_create_table(definition : Schema::Definition) : String
       abstract def render_create_index(table : String, index : Schema::Index) : String
+
+      # The SQL column type for a portable type tag, as introspection reports it.
+      abstract def column_type(portable : String) : String
+
+      # Create an index of any kind.
+      def create_index(executor : Executor, table : String, index : Schema::Index) : Nil
+        executor.exec(render_create_index(table, index))
+      end
+
+      def drop_index(executor : Executor, index : Schema::Index) : Nil
+        executor.exec("DROP INDEX #{quote_ident(index.name)}")
+      end
+
+      # ----------------------------------------------------------- Search and JSON queries
+
+      # Render a full-text search (ADR-0018). `search.terms` is not empty.
+      def render_search(table : String, search : Query::AST::Search,
+                        args : Array(::DB::Any), next_placeholder : -> String) : SearchSQL
+        raise Prostore::Error.new("Full-text search is not supported by #{self.class}")
+      end
+
+      # Render `Q.json_eq` (ADR-0019). `column` is already quoted.
+      def render_json_eq(column : String, path : Array(String), value : Query::AST::JsonEq::Value,
+                         args : Array(::DB::Any), next_placeholder : -> String) : String
+        raise Prostore::Error.new("JSON queries are not supported by #{self.class}")
+      end
 
       # ----------------------------------------------------------- Introspection
 
@@ -81,7 +115,7 @@ module Prostore
       abstract def bookkeeping_id_column_def : String
 
       # INSERT a row and return its newly-assigned ID. SQLite uses
-      # `last_insert_rowid()`; Postgres uses `RETURNING id`. The adapter
+      # the `ExecResult`; Postgres uses `RETURNING id`. The adapter
       # encapsulates the difference.
       abstract def insert_returning_id(executor : Executor, sql : String, *args) : Int64
 

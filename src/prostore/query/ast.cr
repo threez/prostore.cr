@@ -1,4 +1,6 @@
 require "db"
+require "../schema"
+require "./search_query"
 
 module Prostore
   module Query
@@ -62,6 +64,18 @@ module Prostore
         end
       end
 
+      # The value at a key path of a JSON column equals `value` (ADR-0019).
+      class JsonEq < Predicate
+        alias Value = String | Int64 | Float64 | Bool?
+
+        getter field : String
+        getter path : Array(String)
+        getter value : Value
+
+        def initialize(@field, @path, @value : Value)
+        end
+      end
+
       class All < Predicate
         getter predicates : Array(Predicate)
 
@@ -84,6 +98,12 @@ module Prostore
       end
 
       record Order, field : String, desc : Bool
+
+      # Full-text search on a search index (ADR-0018).
+      record Search,
+        index : Schema::Index,
+        primary_key : String,
+        terms : Array(SearchQuery::Term)
 
       record Join,
         target_table : String,

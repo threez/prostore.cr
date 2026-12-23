@@ -45,6 +45,40 @@ module Prostore
           DDL.render_create_index(table, index)
         end
 
+        def render_search(table : String, search : Query::AST::Search,
+                          args : Array(::DB::Any), next_placeholder : -> String) : SearchSQL
+          config = DDL.search_config(search.index)
+          query = search.terms.join(" && ") do |term|
+            if term.prefix
+              # A quoted lexeme with ' and \ doubled; the text is never syntax.
+              args << "'#{term.text.gsub('\\', "\\\\").gsub("'", "''")}':*"
+              "to_tsquery(#{config}, #{next_placeholder.call})"
+            else
+              args << term.text
+              "phraseto_tsquery(#{config}, #{next_placeholder.call})"
+            end
+          end
+          vector = DDL.search_vector(search.index, table)
+          # `$n` can be repeated, so the ordering reuses the same arguments.
+          SearchSQL.new(
+            condition: "#{vector} @@ (#{query})",
+            order: "ts_rank(#{vector}, #{query}) DESC, " \
+                   "#{quote_ident(table)}.#{quote_ident(search.primary_key)} ASC",
+          )
+        end
+
+        # Compared as JSONB, so numbers, strings and booleans keep their type.
+        def render_json_eq(column : String, path : Array(String), value : Query::AST::JsonEq::Value,
+                           args : Array(::DB::Any), next_placeholder : -> String) : String
+          return "(#{column} #>> #{Schema::JSONPath.postgres(path)}) IS NULL" if value.nil?
+          args << value.to_json
+          "(#{DDL.json_value(column, path)}) = #{next_placeholder.call}::jsonb"
+        end
+
+        def column_type(portable : String) : String
+          Postgres.column_type(portable)
+        end
+
         def introspect_table_names(executor : Executor = @db) : Array(String)
           Introspect.table_names(executor)
         end

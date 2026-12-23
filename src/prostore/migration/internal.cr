@@ -22,7 +22,7 @@ module Prostore
     module Internal
       extend self
 
-      CURRENT_SCHEMA_VERSION = 3
+      CURRENT_SCHEMA_VERSION = 4
 
       alias Step = Proc(Prostore::Adapter::Base, Prostore::Adapter::Base::Executor, Nil)
 
@@ -33,6 +33,9 @@ module Prostore
           end,
           3 => ->(adapter : Prostore::Adapter::Base, executor : Prostore::Adapter::Base::Executor) do
             add_enum_columns(adapter, executor)
+          end,
+          4 => ->(adapter : Prostore::Adapter::Base, executor : Prostore::Adapter::Base::Executor) do
+            add_missing_columns(adapter, executor, V4_COLUMNS)
           end,
         } of Int32 => Step
       end
@@ -65,7 +68,8 @@ module Prostore
       # holds an explicit `schema_version`, that is authoritative. Otherwise
       # the layout of `prostore_schema` tells us where we stand: a `definition`
       # column means v1; absence of `enum_members` means v2 (the typed-columns
-      # split has run but enum support hasn't); both present (or table absent
+      # split has run but enum support hasn't); absence of `index_kind` means v3;
+      # all present (or table absent
       # entirely) means we are at the current version.
       def detect_current_version(adapter : Prostore::Adapter::Base,
                                  executor : Prostore::Adapter::Base::Executor) : Int32
@@ -74,6 +78,7 @@ module Prostore
 
         return 1 if legacy_schema_table?(adapter, executor)
         return 2 if pre_v3_schema_table?(adapter, executor)
+        return 3 if pre_v4_schema_table?(adapter, executor)
         CURRENT_SCHEMA_VERSION
       end
 
@@ -114,6 +119,13 @@ module Prostore
         live = adapter.introspect_table(Bookkeeping::SCHEMA_TABLE, executor)
         names = live.columns.map(&.name)
         names.includes?("portable_type") && !names.includes?("enum_members")
+      end
+
+      # True for the v3 shape, which has no columns for index kinds.
+      private def pre_v4_schema_table?(adapter, executor) : Bool
+        return false unless adapter.introspect_table_names(executor).includes?(Bookkeeping::SCHEMA_TABLE)
+        live = adapter.introspect_table(Bookkeeping::SCHEMA_TABLE, executor)
+        live.columns.none? { |col| col.name == "index_kind" }
       end
 
       private def refuse_if_in_flight!(adapter, executor) : Nil
@@ -325,11 +337,25 @@ module Prostore
         {"enum_is_flags", "INTEGER"},
       ]
 
+      # ---- v4 step ----------------------------------------------------------
+      # Columns for search and JSON indexes (ADR-0018, ADR-0019). Rows written
+      # before have a NULL `index_kind`, which means a plain index.
+
+      private V4_COLUMNS = [
+        {"index_kind", "TEXT"},
+        {"index_language", "TEXT"},
+        {"index_path", "TEXT"},
+      ]
+
       private def add_enum_columns(adapter, executor) : Nil
+        add_missing_columns(adapter, executor, V3_COLUMNS)
+      end
+
+      private def add_missing_columns(adapter, executor, columns) : Nil
         live = adapter.introspect_table(Bookkeeping::SCHEMA_TABLE, executor)
         existing = live.columns.map(&.name).to_set
         qt = adapter.quote_ident(Bookkeeping::SCHEMA_TABLE)
-        V3_COLUMNS.each do |(name, type)|
+        columns.each do |(name, type)|
           next if existing.includes?(name)
           executor.exec("ALTER TABLE #{qt} ADD COLUMN #{name} #{type}")
         end

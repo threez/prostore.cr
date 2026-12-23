@@ -98,6 +98,9 @@ module Prostore
             index_columns          TEXT,
             index_unique           INTEGER,
             index_where_sql        TEXT,
+            index_kind             TEXT,
+            index_language         TEXT,
+            index_path             TEXT,
 
             fk_columns             TEXT,
             fk_references_table    TEXT,

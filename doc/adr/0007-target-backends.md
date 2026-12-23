@@ -31,7 +31,7 @@ Backend-specific features that genuinely cannot be expressed portably (Postgres-
 - The test matrix is small enough to run against real databases on every commit.
 - Design decisions are pressure-tested through a useful constraint: "does this work on both?" If it requires conditionals, that's a signal to step back.
 - Users who need MySQL, MS SQL, or others are not served. This is acknowledged scope.
-- Some Postgres features that Crystal users will reasonably want (enums, JSONB indexing, full-text search) are out of scope for v1. The escape-hatch path is left open for later.
+- Some Postgres features that Crystal users will reasonably want (enums, JSONB indexing, full-text search) are out of scope for v1. The escape-hatch path is left open for later. Since added: enums (ADR-0016), full-text search (ADR-0018) and JSON path indexes (ADR-0019).
 
 ## Alternatives Considered
 

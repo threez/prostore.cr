@@ -19,6 +19,8 @@ for *why*; this README covers *how*.
    - [field](#field)
    - [table_name](#table_name)
    - [index](#index)
+   - [search_index](#search_index-adr-0018)
+   - [json_index](#json_index-adr-0019)
    - [foreign_key](#foreign_key)
    - [query](#query)
    - [reserved tags](#reserved-tags)
@@ -185,6 +187,38 @@ index 4, [:slug],               name: "posts_slug_unique_idx", unique: true
 
 On PostgreSQL, indexes are created with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`
 to avoid locking the table.
+
+### search_index (ADR-0018)
+
+```crystal
+search_index <tag>, [:<col>, ...], language: :simple, name: "..."
+```
+
+Full-text index over `String` fields, queried with [`search`](#full-text-search).
+It shares the tag space of `index` and is removed with `reserved_index`. The
+model needs an `Int32` or `Int64` primary key.
+
+- `language:` — `:simple` (default, no stemming), `:english`, or on PostgreSQL
+  any installed text search configuration. SQLite can stem only English.
+- `name:` — default `<table>_<col1>_..._fts`
+
+On SQLite this creates an FTS5 table and three triggers, on PostgreSQL a GIN
+index. Existing rows are indexed by the migration.
+
+### json_index (ADR-0019)
+
+```crystal
+json_index <tag>, :<col>, [:<key>, ...], name: "..."
+```
+
+Index on the value at a key path of a `JSON::Any` field, used by
+[`Q.json_eq`](#predicates-q-module). It shares the tag space of `index`. On
+PostgreSQL, indexed values are limited to about 2.7 kB.
+
+```crystal
+search_index 5, [:title, :body], language: :english
+json_index   6, :data, [:user, :email]
+```
 
 ### foreign_key
 
@@ -551,6 +585,19 @@ Explicit join with raw column lists:
 User.all.joins("orders", ["id"], ["user_id"])
 ```
 
+#### Full-text search
+
+```crystal
+Post.search("crystal compiler")            # both words
+Post.search(%("fast programs" compil*))    # phrase and prefix
+Post.where(status: "live").search("crystal").limit(20)
+Post.search("crystal", index: 5)           # with several search indexes: the tag
+```
+
+Results are ordered by relevance unless you call `order_by`. Any input is safe:
+other characters are treated as text, and a search without words finds nothing.
+Ranking and stop words differ between SQLite and PostgreSQL.
+
 #### Terminal methods
 
 - `to_a` *(`Array(T)`)* — execute and return all rows
@@ -584,6 +631,9 @@ Q.not_null?(:deleted_at)       # deleted_at IS NOT NULL
 
 # Pattern match
 Q.like(:email, "%@example.com")
+
+# Value at a key path of a JSON::Any field (nil: missing or JSON null)
+Q.json_eq(:data, [:user, :email], "a@example.com")
 
 # Boolean combinators
 Q.all(Q.gt(:score, 10), Q.lt(:score, 100))   # AND
@@ -801,11 +851,10 @@ field 7, :verified, String,
 Three steps: add nullable → server-side `UPDATE` with backfill expression →
 rebuild to apply `NOT NULL` with default.
 
-> **SQLite + foreign keys:** if the target table is referenced by a FK from
-> another table, the three-step path fails on SQLite because `foreign_keys=ON`
-> prevents the table rebuild. prostore raises a clear `MigrationError` at plan
-> time listing the referencing tables and both fix strategies (declare the field
-> nullable, or use identical `default:`/`backfill:` to take the single-step path).
+> **SQLite + foreign keys:** SQLite needs a table rebuild for `NOT NULL`, foreign-key
+> and enum-member changes. prostore turns `foreign_keys` off for the rebuild, so rows in
+> referencing tables are kept, then runs `foreign_key_check` on the rebuilt table and
+> rolls the step back if a row references a missing parent.
 
 ### Add a non-null column with Crystal-lambda backfill
 

@@ -1,4 +1,5 @@
 require "../../schema"
+require "../../schema/json_path"
 require "./types"
 
 module Prostore
@@ -110,6 +111,23 @@ module Prostore
           io.to_s
         end
 
+        # The indexed document (ADR-0018). PostgreSQL uses the index only for the
+        # same expression, so index and query both render it here.
+        def search_vector(idx : Schema::Index, table : String? = nil) : String
+          prefix = table ? "#{quote_ident(table)}." : ""
+          text = idx.columns.join(" || ' ' || ") { |col| "coalesce(#{prefix}#{quote_ident(col)}, '')" }
+          "to_tsvector(#{search_config(idx)}, #{text})"
+        end
+
+        def search_config(idx : Schema::Index) : String
+          "#{quote_string(idx.language || "simple")}::regconfig"
+        end
+
+        # The JSONB value at a key path (ADR-0019).
+        def json_value(column : String, path : Array(String)) : String
+          "#{column} #> #{Schema::JSONPath.postgres(path)}"
+        end
+
         def render_create_index(table : String, idx : Schema::Index, concurrently : Bool = false) : String
           io = IO::Memory.new
           io << "CREATE "
@@ -120,8 +138,16 @@ module Prostore
           # if a previous CONCURRENTLY left an INVALID index behind, the
           # Steps executor drops it before this runs.
           io << "IF NOT EXISTS " << quote_ident(idx.name)
-          io << " ON " << quote_ident(table) << " ("
-          io << idx.columns.map { |col| quote_ident(col) }.join(", ")
+          io << " ON " << quote_ident(table)
+          io << " USING GIN" if idx.search?
+          io << " ("
+          if idx.search?
+            io << search_vector(idx)
+          elsif path = idx.path
+            io << "(" << json_value(quote_ident(idx.columns.first), path) << ")"
+          else
+            io << idx.columns.map { |col| quote_ident(col) }.join(", ")
+          end
           io << ')'
           if where = idx.where_sql
             io << " WHERE " << where

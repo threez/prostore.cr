@@ -4,6 +4,8 @@ require "../base"
 require "./types"
 require "./ddl"
 require "./introspect"
+require "./search"
+require "../../schema/json_path"
 
 module Prostore
   module Adapter
@@ -39,6 +41,43 @@ module Prostore
           DDL.render_create_index(table, index)
         end
 
+        def create_index(executor : Executor, table : String, index : Schema::Index) : Nil
+          index.search? ? Search.create(executor, table, index) : super
+        end
+
+        def drop_index(executor : Executor, index : Schema::Index) : Nil
+          index.search? ? Search.drop(executor, index.name) : super
+        end
+
+        # A joined subquery, so the FTS column names cannot clash with the model's.
+        def render_search(table : String, search : Query::AST::Search,
+                          args : Array(::DB::Any), next_placeholder : -> String) : SearchSQL
+          match = search.terms.join(" AND ") do |term|
+            %("#{term.text.gsub(%("), %(""))}") + (term.prefix ? "*" : "")
+          end
+          args << match
+          fts = quote_ident(search.index.name)
+          pk = "#{quote_ident(table)}.#{quote_ident(search.primary_key)}"
+          SearchSQL.new(
+            join: " INNER JOIN (SELECT rowid AS prostore_rowid, rank AS prostore_rank FROM #{fts} " \
+                  "WHERE #{fts} MATCH #{next_placeholder.call}) AS prostore_search " \
+                  "ON prostore_search.prostore_rowid = #{pk}",
+            order: "prostore_search.prostore_rank ASC, #{pk} ASC",
+          )
+        end
+
+        def render_json_eq(column : String, path : Array(String), value : Query::AST::JsonEq::Value,
+                           args : Array(::DB::Any), next_placeholder : -> String) : String
+          target = DDL.json_value(column, path)
+          return "#{target} IS NULL" if value.nil?
+          args << value
+          "#{target} = #{next_placeholder.call}"
+        end
+
+        def column_type(portable : String) : String
+          SQLite.affinity(portable)
+        end
+
         def introspect_table_names(executor : Executor = @db) : Array(String)
           Introspect.table_names(executor)
         end
@@ -58,14 +97,14 @@ module Prostore
           "INTEGER PRIMARY KEY AUTOINCREMENT"
         end
 
+        # The id comes from the `ExecResult`: a separate `last_insert_rowid()`
+        # query could run on another pooled connection.
         def insert_returning_id(executor : Executor, sql : String, *args) : Int64
-          executor.exec(sql, *args)
-          executor.scalar("SELECT last_insert_rowid()").as(Int64)
+          executor.exec(sql, *args).last_insert_id
         end
 
         def insert_returning_id(executor : Executor, sql : String, args : Array) : Int64
-          executor.exec(sql, args: args)
-          executor.scalar("SELECT last_insert_rowid()").as(Int64)
+          executor.exec(sql, args: args).last_insert_id
         end
 
         def placeholder(n : Int32) : String

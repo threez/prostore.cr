@@ -39,12 +39,29 @@ module Prostore
         index_columns : Array(String)? = nil,
         index_unique : Bool? = nil,
         index_where_sql : String? = nil,
+        index_kind : String? = nil,
+        index_language : String? = nil,
+        index_path : Array(String)? = nil,
         # KIND_FOREIGN_KEY
         fk_columns : Array(String)? = nil,
         fk_references_table : String? = nil,
         fk_references_columns : Array(String)? = nil,
         fk_on_delete : String? = nil,
-        fk_on_update : String? = nil
+        fk_on_update : String? = nil do
+        # The index this row describes. NULL `index_kind` predates index kinds.
+        def to_index : Schema::Index
+          Schema::Index.new(
+            tag: tag,
+            name: current_name,
+            columns: index_columns || [] of String,
+            unique: index_unique || false,
+            where_sql: index_where_sql,
+            kind: index_kind || "btree",
+            language: index_language,
+            path: index_path,
+          )
+        end
+      end
 
       KIND_COLUMN      = "column"
       KIND_INDEX       = "index"
@@ -55,7 +72,7 @@ module Prostore
         portable_type nullable is_primary auto_increment
         has_default default_sql has_backfill backfill_sql has_lazy
         enum_members enum_is_flags
-        index_columns index_unique index_where_sql
+        index_columns index_unique index_where_sql index_kind index_language index_path
         fk_columns fk_references_table fk_references_columns fk_on_delete fk_on_update
       ]
 
@@ -117,6 +134,9 @@ module Prostore
           index_columns: index.columns.map(&.to_s),
           index_unique: index.unique,
           index_where_sql: index.where_sql,
+          index_kind: index.kind,
+          index_language: index.language,
+          index_path: index.path,
         ))
       end
 
@@ -169,6 +189,9 @@ module Prostore
           index_columns: read_string_array(rs),
           index_unique: read_bool(rs),
           index_where_sql: rs.read(String?),
+          index_kind: rs.read(String?),
+          index_language: rs.read(String?),
+          index_path: read_string_array(rs),
           fk_columns: read_string_array(rs),
           fk_references_table: rs.read(String?),
           fk_references_columns: read_string_array(rs),
@@ -258,6 +281,9 @@ module Prostore
           encode_string_array(row.index_columns),
           bool_to_db(row.index_unique),
           row.index_where_sql.as(::DB::Any),
+          row.index_kind.as(::DB::Any),
+          row.index_language.as(::DB::Any),
+          encode_string_array(row.index_path),
           encode_string_array(row.fk_columns),
           row.fk_references_table.as(::DB::Any),
           encode_string_array(row.fk_references_columns),

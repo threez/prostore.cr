@@ -1,4 +1,5 @@
 require "../../schema"
+require "../../schema/json_path"
 require "../live_state"
 require "./types"
 
@@ -115,13 +116,22 @@ module Prostore
           io.to_s
         end
 
+        # The value at a key path; the index and the query must use the same text.
+        def json_value(column : String, path : Array(String)) : String
+          "json_extract(#{column}, #{Schema::JSONPath.sqlite(path)})"
+        end
+
         def render_create_index(table : String, idx : Schema::Index) : String
           io = IO::Memory.new
           io << "CREATE "
           io << "UNIQUE " if idx.unique
           io << "INDEX " << quote_ident(idx.name)
           io << " ON " << quote_ident(table) << " ("
-          io << idx.columns.map { |col| quote_ident(col.to_s) }.join(", ")
+          if path = idx.path
+            io << json_value(quote_ident(idx.columns.first), path)
+          else
+            io << idx.columns.map { |col| quote_ident(col.to_s) }.join(", ")
+          end
           io << ')'
           if where = idx.where_sql
             io << " WHERE " << where

@@ -1,4 +1,5 @@
 require "digest/sha256"
+require "json"
 
 module Prostore
   module Schema
@@ -54,6 +55,11 @@ module Prostore
           io << ':' << (idx.unique ? "unique" : "_")
           io << ':' << (idx.where_sql || "_")
           idx.columns.each { |col| io << ':' << col }
+          # Plain indexes keep the hash they had before index kinds existed.
+          unless idx.btree?
+            io << ":kind=" << idx.kind << ":language=" << idx.language
+            io << ":path=" << idx.path.to_json
+          end
           io << '\n'
         end
 

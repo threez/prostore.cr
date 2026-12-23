@@ -343,6 +343,109 @@ class Prostore::Model
         columns:   column_syms,
         unique:    unique,
         where_sql: where_sql,
+        kind:      "btree",
+        language:  nil,
+        path:      nil,
+      }
+    %}
+  end
+
+  # `search_index tag, [:cols], language: :english, name: "..."` (ADR-0018)
+  #
+  # Full-text index over String fields, queried with `Model.search`. Shares
+  # the tag space of `index`. `language:` defaults to `:simple` (no stemming).
+  macro search_index(tag, columns, **opts)
+    {%
+      unless tag.is_a?(NumberLiteral)
+        raise "search_index tag must be an integer literal"
+      end
+      if @type.constant("RESERVED_INDEX_TAGS").includes?(tag)
+        raise "index tag #{tag} on #{@type.name} was reserved (ADR-0005)"
+      end
+      if @type.constant("INDEXES").any? { |i| i[:tag] == tag }
+        raise "index tag #{tag} on #{@type.name} is already declared"
+      end
+      unless columns.is_a?(ArrayLiteral) && columns.size > 0 && columns.all?(&.is_a?(SymbolLiteral))
+        raise "search_index columns must be a non-empty array literal of symbols"
+      end
+      opts.keys.each do |key|
+        unless ["language", "name"].includes?(key.id.stringify)
+          raise "search_index #{tag} on #{@type.name}: unknown option #{key.id}: (allowed: language:, name:)"
+        end
+      end
+
+      language = opts[:language] || :simple
+      unless language.is_a?(SymbolLiteral) && language.id.stringify =~ /\A[a-z_]+\z/
+        raise "search_index language: must be a symbol such as :english or :simple"
+      end
+
+      effective_table = @type.constant("TABLE_NAME_OVERRIDE") || @type.constant("TABLE_NAME")
+      name = opts[:name] || "#{effective_table.id}_" + columns.map(&.id.stringify).join("_") + "_fts"
+      raise "search_index name: must be a string literal" unless name.is_a?(StringLiteral)
+      if name.id.stringify.starts_with?("prostore_")
+        raise "index name '#{name.id}' on #{@type.name} starts with reserved 'prostore_' prefix"
+      end
+
+      @type.constant("INDEXES") << {
+        tag:       tag,
+        name:      name,
+        columns:   columns,
+        unique:    false,
+        where_sql: nil,
+        kind:      "search",
+        language:  language.id.stringify,
+        path:      nil,
+      }
+    %}
+  end
+
+  # `json_index tag, :column, [:key, ...], name: "..."` (ADR-0019)
+  #
+  # Index on the value at a key path of a JSON::Any field, used by
+  # `Q.json_eq`. Shares the tag space of `index`.
+  macro json_index(tag, column, path, **opts)
+    {%
+      unless tag.is_a?(NumberLiteral)
+        raise "json_index tag must be an integer literal"
+      end
+      if @type.constant("RESERVED_INDEX_TAGS").includes?(tag)
+        raise "index tag #{tag} on #{@type.name} was reserved (ADR-0005)"
+      end
+      if @type.constant("INDEXES").any? { |i| i[:tag] == tag }
+        raise "index tag #{tag} on #{@type.name} is already declared"
+      end
+      raise "json_index column must be a symbol literal" unless column.is_a?(SymbolLiteral)
+      opts.keys.each do |key|
+        unless key.id.stringify == "name"
+          raise "json_index #{tag} on #{@type.name}: unknown option #{key.id}: (allowed: name:)"
+        end
+      end
+
+      keys = path.is_a?(ArrayLiteral) ? path : [path]
+      unless keys.size > 0 && keys.all? { |key| key.is_a?(SymbolLiteral) || key.is_a?(StringLiteral) }
+        raise "json_index path must be a key or a non-empty array of keys (symbol or string literals)"
+      end
+      keys = keys.map(&.id.stringify)
+      if keys.any? { |key| key.includes?("\"") || key.includes?("\\") }
+        raise "json_index path keys must not contain quotes or backslashes"
+      end
+
+      effective_table = @type.constant("TABLE_NAME_OVERRIDE") || @type.constant("TABLE_NAME")
+      name = opts[:name] || "#{effective_table.id}_#{column.id}_" + keys.join("_") + "_json_idx"
+      raise "json_index name: must be a string literal" unless name.is_a?(StringLiteral)
+      if name.id.stringify.starts_with?("prostore_")
+        raise "index name '#{name.id}' on #{@type.name} starts with reserved 'prostore_' prefix"
+      end
+
+      @type.constant("INDEXES") << {
+        tag:       tag,
+        name:      name,
+        columns:   [column],
+        unique:    false,
+        where_sql: nil,
+        kind:      "json",
+        language:  nil,
+        path:      keys,
       }
     %}
   end
@@ -506,6 +609,13 @@ class Prostore::Model
             # comparison predicate args so the analyzer reports index coverage.
             if current.name.id.stringify == "where"
               current.args.each do |arg|
+                # `Q.json_eq(:data, [:a, :b], v)` is tracked as `data->a->b`.
+                if arg.is_a?(Call) && arg.name.id.stringify == "json_eq" && arg.args.size > 1
+                  json_keys = arg.args[1].is_a?(ArrayLiteral) ? arg.args[1] : [arg.args[1]]
+                  if arg.args[0].is_a?(SymbolLiteral) && json_keys.all? { |key| key.is_a?(SymbolLiteral) || key.is_a?(StringLiteral) }
+                    named_keys << ([arg.args[0]] + json_keys).map(&.id.stringify).join("->")
+                  end
+                end
                 if arg.is_a?(Call) && ["lt", "gt", "lte", "gte", "ne", "in", "like"].includes?(arg.name.id.stringify)
                   if arg.args.size > 0 && arg.args[0].is_a?(SymbolLiteral)
                     named_keys << arg.args[0].id.stringify

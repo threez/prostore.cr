@@ -47,7 +47,7 @@ module Prostore
           end
 
           live = adapter.introspect_table(table_name, executor)
-          detect_columns(table_name, rows, live, ops)
+          detect_columns(adapter, table_name, rows, live, ops)
           detect_indexes(table_name, rows, live, ops)
         end
 
@@ -56,24 +56,25 @@ module Prostore
 
       # ---- columns ----------------------------------------------------------
 
-      private def detect_columns(table : String,
+      private def detect_columns(adapter : Prostore::Adapter::Base,
+                                 table : String,
                                  rows : Array(SchemaTable::Row),
                                  live : Adapter::LiveTable,
                                  ops : Array(Diff::Operation::Any)) : Nil
         managed = rows.select { |row| row.kind == SchemaTable::KIND_COLUMN }
         live_by_name = live.columns.to_h { |col| {col.name, col} }
+        missing = managed.count { |row| !live_by_name.has_key?(row.current_name) }
 
         managed.each do |row|
           live_col = live_by_name[row.current_name]?
 
           if live_col.nil?
-            # The expected column name isn't in live state. Maybe it was
-            # renamed externally to something else with the same tag —
-            # but we have no way to identify which. Look for an unmanaged
-            # live column whose definition matches and there's only ONE
-            # such candidate.
+            # The expected column name isn't in live state. Treat it as
+            # renamed externally only if that is unambiguous: one managed
+            # column is missing, one unmanaged column exists, and their
+            # definitions match. Otherwise its data may be gone.
             candidates = live.columns.reject { |col| managed.any? { |mgd| mgd.current_name == col.name } }
-            if candidates.size == 1
+            if missing == 1 && candidates.size == 1 && same_definition?(adapter, row, candidates.first)
               live_col = candidates.first
               # Auto-fix: rename live column back to expected name.
               ops << Diff::Operation::RenameField.new(table, row.tag, live_col.name, row.current_name)
@@ -99,6 +100,16 @@ module Prostore
         end
       end
 
+      private def same_definition?(adapter : Prostore::Adapter::Base,
+                                   row : SchemaTable::Row,
+                                   live_col : Adapter::LiveColumn) : Bool
+        portable_type = row.portable_type
+        return false if portable_type.nil?
+        adapter.column_type(portable_type).compare(live_col.type_text, case_insensitive: true) == 0 &&
+          (row.nullable || false) == live_col.nullable &&
+          (row.primary || false) == live_col.primary
+      end
+
       # ---- indexes ----------------------------------------------------------
 
       private def detect_indexes(table : String,
@@ -113,13 +124,7 @@ module Prostore
 
           if live_idx.nil?
             # Managed index disappeared from live state. Recreate.
-            recreated = Schema::Index.new(
-              tag: row.tag, name: row.current_name,
-              columns: row.index_columns || [] of String,
-              unique: row.index_unique || false,
-              where_sql: row.index_where_sql,
-            )
-            ops << Diff::Operation::AddIndex.new(table, recreated)
+            ops << Diff::Operation::AddIndex.new(table, row.to_index)
             next
           end
 
