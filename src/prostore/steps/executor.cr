@@ -25,11 +25,64 @@ module Prostore
                   step : Kind::Any,
                   pk_lookup : Hash(String, Array(String)) = {} of String => Array(String),
                   model_lookup : Hash(String, Prostore::Model.class) = {} of String => Prostore::Model.class) : Nil
-        if Steps.requires_transaction?(step, adapter)
+        if !step.is_a?(Kind::CreateTable) && sqlite_rebuild?(step, adapter)
+          execute_sqlite_rebuild(conn, step.table_name) do |executor|
+            run(adapter, executor, step, pk_lookup, model_lookup)
+          end
+        elsif Steps.requires_transaction?(step, adapter)
           conn.transaction { |tx| run(adapter, tx.connection, step, pk_lookup, model_lookup) }
         else
           run(adapter, conn, step, pk_lookup, model_lookup)
         end
+      end
+
+      # Steps that SQLite can only perform by rebuilding the table.
+      private def sqlite_rebuild?(step : Kind::Any, adapter : Prostore::Adapter::Base) : Bool
+        return false unless adapter.is_a?(Prostore::Adapter::SQLite::Adapter)
+        case step
+        when Kind::ApplyNotNull, Kind::AddForeignKey, Kind::DropForeignKey, Kind::AlterEnumMembers
+          true
+        else
+          false
+        end
+      end
+
+      # Run a table rebuild with foreign-key enforcement off, following
+      # https://www.sqlite.org/lang_altertable.html#otheralter. With it on, the
+      # rebuild's DROP TABLE implicitly deletes every row first, which fires
+      # ON DELETE actions (CASCADE, SET NULL) in the referencing tables. The
+      # pragma has no effect inside a transaction, so it is set around it.
+      private def execute_sqlite_rebuild(conn : DB::Connection, table : String, &) : Nil
+        enforced = foreign_keys_enforced?(conn)
+        conn.exec("PRAGMA foreign_keys = OFF")
+        if foreign_keys_enforced?(conn)
+          raise Prostore::MigrationError.new(
+            "Cannot rebuild `#{table}`: foreign-key enforcement cannot be " \
+            "turned off, because the connection is already inside a transaction."
+          )
+        end
+        begin
+          conn.transaction do |tx|
+            yield tx.connection
+            check_foreign_keys(tx.connection, table)
+          end
+        ensure
+          conn.exec("PRAGMA foreign_keys = ON") if enforced
+        end
+      end
+
+      private def foreign_keys_enforced?(conn : DB::Connection) : Bool
+        conn.scalar("PRAGMA foreign_keys").as(Int64) == 1
+      end
+
+      # The copied rows were not checked while enforcement was off.
+      private def check_foreign_keys(conn : DB::Connection, table : String) : Nil
+        violations = conn.scalar("SELECT COUNT(*) FROM pragma_foreign_key_check(?)", table).as(Int64)
+        return if violations == 0
+        raise Prostore::MigrationError.new(
+          "Rebuilding `#{table}` leaves #{violations} foreign-key violation(s): rows reference " \
+          "missing parent rows. Fix the data and run the migration again."
+        )
       end
 
       private def run(adapter : Prostore::Adapter::Base,
@@ -118,7 +171,7 @@ module Prostore
         executor.exec(sql)
 
         step.definition.indexes.each do |idx|
-          executor.exec(adapter.render_create_index(step.definition.table_name, idx))
+          adapter.create_index(executor, step.definition.table_name, idx)
         end
 
         step.definition.fields.each do |field|
@@ -186,10 +239,10 @@ module Prostore
           if adapter.supports_concurrent_index?
             run_add_index_concurrent_pg(adapter, executor, step)
           else
-            executor.exec(adapter.render_create_index(step.table_name, step.index))
+            adapter.create_index(executor, step.table_name, step.index)
           end
         else
-          executor.exec(adapter.render_create_index(step.table_name, step.index))
+          adapter.create_index(executor, step.table_name, step.index)
         end
         Drift::SchemaTable.upsert_index(adapter, executor, step.table_name, step.index)
       end
@@ -220,7 +273,8 @@ module Prostore
       end
 
       private def run_drop_index(adapter, executor, step : Kind::DropIndex) : Nil
-        executor.exec("DROP INDEX #{adapter.quote_ident(step.index_name)}")
+        row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_INDEX, step.tag)
+        adapter.drop_index(executor, row.to_index.copy_with(name: step.index_name))
         Drift::SchemaTable.delete(adapter, executor, step.table_name,
           Drift::SchemaTable::KIND_INDEX, step.tag)
       end
@@ -232,21 +286,9 @@ module Prostore
         when Prostore::Adapter::SQLite::Adapter
           row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_INDEX, step.tag)
 
-          cols = row.index_columns || [] of String
-          unique = row.index_unique || false
-          where_sql = row.index_where_sql
-
-          executor.exec("DROP INDEX #{adapter.quote_ident(step.from_name)}")
-
-          io = IO::Memory.new
-          io << "CREATE "
-          io << "UNIQUE " if unique
-          io << "INDEX " << adapter.quote_ident(step.to_name)
-          io << " ON " << adapter.quote_ident(step.table_name) << " ("
-          io << cols.map { |col| adapter.quote_ident(col) }.join(", ")
-          io << ')'
-          io << " WHERE " << where_sql if where_sql
-          executor.exec(io.to_s)
+          index = row.to_index
+          adapter.drop_index(executor, index.copy_with(name: step.from_name))
+          adapter.create_index(executor, step.table_name, index.copy_with(name: step.to_name))
         else
           executor.exec("ALTER INDEX #{adapter.quote_ident(step.from_name)} RENAME TO #{adapter.quote_ident(step.to_name)}")
         end
@@ -279,6 +321,8 @@ module Prostore
           has_backfill: step.field.has_backfill,
           backfill_sql: step.field.backfill_sql,
           has_lazy: step.field.has_lazy,
+          enum_members: step.field.enum_members,
+          enum_is_flags: step.field.enum_is_flags,
         )
         col_def = case adapter
                   when Prostore::Adapter::SQLite::Adapter
@@ -316,7 +360,15 @@ module Prostore
             "switch the backfill to a SQL.expr."
           )
         end
-        model.__prostore_run_backfill(adapter, executor, step.field_tag)
+        fields_by_tag = model.prostore_schema.fields.to_h { |field| {field.tag, field.name} }
+        live_names = {} of String => String
+        Drift::SchemaTable.for_table(adapter, executor, step.table_name).each do |row|
+          next unless row.kind == Drift::SchemaTable::KIND_COLUMN
+          if name = fields_by_tag[row.tag]?
+            live_names[row.current_name] = name
+          end
+        end
+        model.__prostore_run_backfill(adapter, executor, step.field_tag, live_names)
       end
 
       private def run_apply_not_null(adapter, executor, step : Kind::ApplyNotNull) : Nil
@@ -345,62 +397,105 @@ module Prostore
       end
 
       private def apply_not_null_sqlite(adapter, executor, step : Kind::ApplyNotNull) : Nil
-        # Read the live column list to reconstruct the rebuild DDL.
-        live_table = adapter.introspect_table(step.table_name, executor)
+        rebuild_sqlite_table(adapter, executor, step.table_name, not_null: step)
+      end
 
-        # Re-render every column from the live state, but force the target
-        # column to NOT NULL and apply its desired default (carried in the
-        # step). All other columns rebuild verbatim.
+      # ---- SQLite table rebuild ----------------------------------------------
+
+      # Rebuild `table` with every column, constraint and index it has now,
+      # except for the given changes:
+      #   - `not_null`:     tighten this column and set its default
+      #   - `enum_field`:   use this field's members for its CHECK
+      #   - `drop_fk_tag`:  leave out this managed foreign key
+      #   - `new_fk_clause`: add this foreign key
+      #
+      # `PRAGMA table_info` and `foreign_key_list` report neither CHECK
+      # constraints nor foreign-key names, so those come from `prostore_schema`.
+      private def rebuild_sqlite_table(adapter : Prostore::Adapter::SQLite::Adapter, executor,
+                                       table : String,
+                                       not_null : Kind::ApplyNotNull? = nil,
+                                       enum_field : Schema::Field? = nil,
+                                       drop_fk_tag : Int32? = nil,
+                                       new_fk_clause : String? = nil) : Nil
+        live_table = adapter.introspect_table(table, executor)
+        rows = Drift::SchemaTable.for_table(adapter, executor, table)
+        managed_columns = rows.select { |row| row.kind == Drift::SchemaTable::KIND_COLUMN }
+        managed_fks = rows.select { |row| row.kind == Drift::SchemaTable::KIND_FOREIGN_KEY }
+
         col_defs = live_table.columns.map do |col|
-          parts = [adapter.quote_ident(col.name), col.type_text] of String
-
-          if col.primary && col.auto_increment
-            parts << "PRIMARY KEY AUTOINCREMENT"
-          elsif col.primary
-            parts << "PRIMARY KEY"
-          end
-
-          if col.name == step.column_name
-            parts << "NOT NULL"
-            if d = step.default_sql
-              parts << "DEFAULT (#{d})"
-            elsif d = col.default_text
-              # Live default is unlikely (AddColumnNullable strips it), but
-              # fall back if anything's already there.
-              parts << "DEFAULT #{d}"
-            end
-          else
-            parts << "NOT NULL" unless col.nullable
-            if d = col.default_text
-              parts << "DEFAULT #{d}"
-            end
-          end
-
-          parts.join(' ')
+          field = if enum_field && enum_field.name == col.name
+                    enum_field
+                  else
+                    managed_columns.find { |row| row.current_name == col.name }.try { |row| enum_field_from(row) }
+                  end
+          check = field.try { |enum_column| Prostore::Adapter::SQLite::DDL.render_enum_check(enum_column, table) }
+          tighten = not_null if not_null && not_null.column_name == col.name
+          render_live_column(adapter, col, check, tighten)
         end
 
-        # Capture FK constraints for re-emission.
-        fk_clauses = live_table.foreign_keys.map do |fk|
-          src_cols = fk.columns.map { |col| adapter.quote_ident(col) }.join(", ")
-          tgt_cols = fk.references_columns.map { |col| adapter.quote_ident(col) }.join(", ")
-          on_del = Prostore::Adapter::SQLite::DDL.render_action(fk.on_delete)
-          on_upd = Prostore::Adapter::SQLite::DDL.render_action(fk.on_update)
-          "FOREIGN KEY (#{src_cols}) REFERENCES #{adapter.quote_ident(fk.references_table)} (#{tgt_cols}) " \
-          "ON DELETE #{on_del} ON UPDATE #{on_upd}"
+        fk_clauses = [] of String
+        live_table.foreign_keys.each do |live_fk|
+          row = managed_fks.find { |managed| managed.fk_columns == live_fk.columns }
+          next if row && row.tag == drop_fk_tag
+          fk_clauses << render_live_fk_clause(adapter, live_fk, row.try(&.current_name))
         end
+        fk_clauses << new_fk_clause if new_fk_clause
 
-        # Capture index recreation SQL.
-        index_sql = Prostore::Adapter::SQLite::Rebuild.capture_index_statements(executor, step.table_name)
-
-        # Pass-through column mapping: every column copies as-is.
         mapping = live_table.columns.map do |col|
           {old_expr: adapter.quote_ident(col.name), new_name: col.name}
         end
 
         Prostore::Adapter::SQLite::Rebuild.rebuild(
-          adapter, executor, step.table_name,
-          col_defs, fk_clauses, mapping, index_sql,
+          adapter, executor, table, col_defs, fk_clauses, mapping,
+          Prostore::Adapter::SQLite::Rebuild.capture_index_statements(executor, table),
         )
+      end
+
+      # The parts of an enum field that its CHECK depends on; nil for others.
+      private def enum_field_from(row : Drift::SchemaTable::Row) : Schema::Field?
+        members = row.enum_members
+        portable_type = row.portable_type
+        return if members.nil? || portable_type.nil?
+        Schema::Field.new(
+          tag: row.tag,
+          name: row.current_name,
+          crystal_type: "",
+          portable_type: portable_type,
+          nullable: row.nullable || false,
+          primary: row.primary || false,
+          auto_increment: row.auto_increment || false,
+          has_default: row.has_default || false,
+          default_sql: row.default_sql,
+          has_backfill: row.has_backfill || false,
+          backfill_sql: row.backfill_sql,
+          has_lazy: row.has_lazy || false,
+          enum_members: members,
+          enum_is_flags: row.enum_is_flags || false,
+        )
+      end
+
+      private def render_live_column(adapter, col : Adapter::LiveColumn, check : String?,
+                                     not_null : Kind::ApplyNotNull?) : String
+        parts = [adapter.quote_ident(col.name), col.type_text] of String
+
+        if col.primary && col.auto_increment
+          parts << "PRIMARY KEY AUTOINCREMENT"
+        elsif col.primary
+          parts << "PRIMARY KEY"
+        end
+        parts << "NOT NULL" if not_null || !col.nullable
+        if default = not_null.try(&.default_sql) || col.default_text
+          parts << "DEFAULT #{render_live_default(default)}"
+        end
+        parts << check if check
+        parts.join(' ')
+      end
+
+      # SQLite reports an expression default without its parentheses, which
+      # DEFAULT requires. A single word or a double-quoted string stays as it
+      # is: SQLite accepts `DEFAULT "x"` but not `DEFAULT ("x")`.
+      private def render_live_default(default : String) : String
+        default.matches?(/\A(?:\w+|"(?:[^"]|"")*")\z/) ? default : "(#{default})"
       end
 
       # ---- Foreign-key handlers --------------------------------------------
@@ -482,78 +577,12 @@ module Prostore
       end
 
       private def add_foreign_key_sqlite(adapter, executor, step : Kind::AddForeignKey, pk_lookup) : Nil
-        # Rebuild the table including the new FK constraint alongside any
-        # already-existing FKs preserved verbatim.
-        live_table = adapter.introspect_table(step.table_name, executor)
-
-        # Render existing column DDL.
-        col_defs = live_table.columns.map { |col| render_live_column(adapter, col) }
-
-        # Existing FKs come from live introspection; the new FK is appended.
-        existing_fk_clauses = live_table.foreign_keys.map do |fk|
-          render_live_fk_clause(adapter, fk, fk_name_for_tag: nil)
-        end
-
-        # The new FK gets its named constraint (and resolved target columns).
-        new_fk_clause = render_managed_fk_clause(adapter, step.foreign_key, pk_lookup)
-
-        index_sql = Prostore::Adapter::SQLite::Rebuild.capture_index_statements(executor, step.table_name)
-        mapping = live_table.columns.map do |col|
-          {old_expr: adapter.quote_ident(col.name), new_name: col.name}
-        end
-
-        Prostore::Adapter::SQLite::Rebuild.rebuild(
-          adapter, executor, step.table_name,
-          col_defs, existing_fk_clauses + [new_fk_clause], mapping, index_sql,
-        )
+        rebuild_sqlite_table(adapter, executor, step.table_name,
+          new_fk_clause: render_managed_fk_clause(adapter, step.foreign_key, pk_lookup))
       end
 
       private def drop_foreign_key_sqlite(adapter, executor, step : Kind::DropForeignKey) : Nil
-        # Read prostore_schema to identify which managed FK to drop. We drop
-        # by re-rendering the FKs that are NOT this tag, against the live
-        # column structure.
-        live_table = adapter.introspect_table(step.table_name, executor)
-
-        col_defs = live_table.columns.map { |col| render_live_column(adapter, col) }
-
-        # Read the managed FK rows so we know which live FK belongs to which tag.
-        managed_fks = Drift::SchemaTable.for_table(adapter, executor, step.table_name)
-          .select { |row| row.kind == Drift::SchemaTable::KIND_FOREIGN_KEY }
-
-        keep_clauses = [] of String
-        live_table.foreign_keys.each do |live_fk|
-          row = managed_fks.find { |mgd| mgd.current_name == live_fk_name(live_fk) || matches_columns?(mgd, live_fk) }
-          # Keep all FKs except the one being dropped.
-          if row && row.tag == step.tag
-            next
-          end
-          keep_clauses << render_live_fk_clause(adapter, live_fk, fk_name_for_tag: row.try(&.current_name))
-        end
-
-        index_sql = Prostore::Adapter::SQLite::Rebuild.capture_index_statements(executor, step.table_name)
-        mapping = live_table.columns.map do |col|
-          {old_expr: adapter.quote_ident(col.name), new_name: col.name}
-        end
-
-        Prostore::Adapter::SQLite::Rebuild.rebuild(
-          adapter, executor, step.table_name,
-          col_defs, keep_clauses, mapping, index_sql,
-        )
-      end
-
-      private def render_live_column(adapter, col : Adapter::LiveColumn) : String
-        parts = [adapter.quote_ident(col.name), col.type_text] of String
-
-        if col.primary && col.auto_increment
-          parts << "PRIMARY KEY AUTOINCREMENT"
-        elsif col.primary
-          parts << "PRIMARY KEY"
-        end
-        parts << "NOT NULL" unless col.nullable
-        if d = col.default_text
-          parts << "DEFAULT #{d}"
-        end
-        parts.join(' ')
+        rebuild_sqlite_table(adapter, executor, step.table_name, drop_fk_tag: step.tag)
       end
 
       private def render_live_fk_clause(adapter, fk : Adapter::LiveForeignKey, fk_name_for_tag : String?) : String
@@ -586,15 +615,6 @@ module Prostore
         "CONSTRAINT #{adapter.quote_ident(fk.name)} FOREIGN KEY (#{src}) " \
         "REFERENCES #{adapter.quote_ident(fk.references_table)} (#{tgt}) " \
         "ON DELETE #{on_del} ON UPDATE #{on_upd}"
-      end
-
-      private def live_fk_name(fk : Adapter::LiveForeignKey) : String?
-        fk.name.empty? ? nil : fk.name
-      end
-
-      private def matches_columns?(row : Drift::SchemaTable::Row, live_fk : Adapter::LiveForeignKey) : Bool
-        stored_cols = row.fk_columns || [] of String
-        stored_cols == live_fk.columns
       end
 
       private def single_row(executor, adapter, table : String, kind : String, tag : Int32) : Drift::SchemaTable::Row
@@ -641,61 +661,7 @@ module Prostore
       end
 
       private def alter_enum_members_sqlite(adapter, executor, step : Kind::AlterEnumMembers) : Nil
-        live_table = adapter.introspect_table(step.table_name, executor)
-        target_column = step.field.name.to_s
-
-        col_defs = live_table.columns.map do |col|
-          if col.name == target_column
-            # The target column reuses the live attributes (type, primary,
-            # nullable, default) but replaces any prior CHECK with the new
-            # one derived from the desired field.
-            parts = [adapter.quote_ident(col.name), col.type_text] of String
-            if col.primary && col.auto_increment
-              parts << "PRIMARY KEY AUTOINCREMENT"
-            elsif col.primary
-              parts << "PRIMARY KEY"
-            end
-            parts << "NOT NULL" unless col.nullable
-            if d = col.default_text
-              parts << "DEFAULT #{d}"
-            end
-            if check = Prostore::Adapter::SQLite::DDL.render_enum_check(step.field, step.table_name)
-              parts << check
-            end
-            parts.join(' ')
-          else
-            parts = [adapter.quote_ident(col.name), col.type_text] of String
-            if col.primary && col.auto_increment
-              parts << "PRIMARY KEY AUTOINCREMENT"
-            elsif col.primary
-              parts << "PRIMARY KEY"
-            end
-            parts << "NOT NULL" unless col.nullable
-            if d = col.default_text
-              parts << "DEFAULT #{d}"
-            end
-            parts.join(' ')
-          end
-        end
-
-        fk_clauses = live_table.foreign_keys.map do |fk|
-          src_cols = fk.columns.map { |col| adapter.quote_ident(col) }.join(", ")
-          tgt_cols = fk.references_columns.map { |col| adapter.quote_ident(col) }.join(", ")
-          on_del = Prostore::Adapter::SQLite::DDL.render_action(fk.on_delete)
-          on_upd = Prostore::Adapter::SQLite::DDL.render_action(fk.on_update)
-          "FOREIGN KEY (#{src_cols}) REFERENCES #{adapter.quote_ident(fk.references_table)} (#{tgt_cols}) " \
-          "ON DELETE #{on_del} ON UPDATE #{on_upd}"
-        end
-
-        index_sql = Prostore::Adapter::SQLite::Rebuild.capture_index_statements(executor, step.table_name)
-        mapping = live_table.columns.map do |col|
-          {old_expr: adapter.quote_ident(col.name), new_name: col.name}
-        end
-
-        Prostore::Adapter::SQLite::Rebuild.rebuild(
-          adapter, executor, step.table_name,
-          col_defs, fk_clauses, mapping, index_sql,
-        )
+        rebuild_sqlite_table(adapter, executor, step.table_name, enum_field: step.field)
       end
     end
   end

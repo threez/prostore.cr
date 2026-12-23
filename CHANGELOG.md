@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Full-text search: `search_index 1, [:title, :body], language: :english` and `Model.search("text")`, with FTS5 on
+  SQLite and a GIN index on PostgreSQL (ADR-0018).
+- JSON indexes: `json_index 2, :data, [:user, :email]` and `Q.json_eq(:data, [:user, :email], value)` (ADR-0019).
+
+### Fixed
+
+- `where(field: enum_value)` (also arrays and ranges of enum values) compiles and converts the value to
+  the column's storage form, like `save` does: the wire name for `enum_string` columns, the integer for
+  `enum_int` columns. Previously it failed with "can't cast ... to DB::Any".
+- SQLite table rebuilds (added enum member, `NOT NULL`, foreign-key changes) no longer delete or change rows in
+  tables that reference the rebuilt table. `foreign_keys` is off during the rebuild and the rebuilt table is checked
+  before the commit. The `MigrationError` for `NOT NULL` on a referenced table is gone, because this now works.
+- SQLite table rebuilds keep the enum `CHECK` constraints of all columns and the names of foreign keys, and no longer
+  fail when a column has an expression default such as `lower('ABC')`. If an earlier rebuild dropped a `CHECK`, the
+  next one restores it, and fails with "CHECK constraint failed" if invalid values were stored in the meantime.
+- SQLite table rebuilds keep the triggers of the table.
+- An enum column added with a separate `backfill:` gets its `CHECK` constraint.
+- Crystal-lambda backfills read columns by name. They received swapped values when fields were not declared in tag
+  order.
+- Drift detection renames an unmanaged column back only if its type, nullability and primary-key flag match the
+  missing column. Otherwise it raises `DriftError`.
+- `save` on a record loaded with `select` writes only selected or assigned fields, and raises if the primary key was
+  not selected. It used to set the other columns to `NULL`.
+- SQLite inserts return the right id when the pool has several idle connections.
+- Drift detection and the TUI no longer fail on SQLite tables with an expression index.
+- The TUI saves only edited columns and does not save while a field is invalid. Saving used to replace binary values
+  with text; they are now shown and edited as hex.
+
+### Security
+
+- Field and table names in queries are quoted correctly. A name from user input, for example in `order_by`, could
+  inject SQL.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

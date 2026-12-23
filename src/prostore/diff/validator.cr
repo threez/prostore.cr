@@ -172,6 +172,14 @@ module Prostore
           row = existing[tag]?
           next unless row
 
+          stored = row.to_index
+          if {stored.kind, stored.language, stored.path} != {idx.kind, idx.language, idx.path}
+            raise Prostore::SchemaError.new(
+              "Index tag #{tag} on #{definition.table_name}: kind, language or path changed — " \
+              "definition change requires a new tag (ADR-0005)."
+            )
+          end
+
           stored_cols = row.index_columns || [] of String
           desired_cols = idx.columns.map(&.to_s)
           if stored_cols != desired_cols

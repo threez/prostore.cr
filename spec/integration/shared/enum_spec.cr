@@ -93,6 +93,31 @@ BACKENDS.each do |backend|
       end
     end
 
+    it "accepts enum values in where (string, int, array and range forms)" do
+      backend.with_connection do |conn|
+        Prostore::Migration::Runner.migrate(conn, [IEnumUser] of Prostore::Model.class)
+
+        [
+          {"a", IEnumStatus::Active, IEnumTier::Bronze},
+          {"b", IEnumStatus::Pending, IEnumTier::Silver},
+          {"c", IEnumStatus::Archived, IEnumTier::Gold},
+        ].each do |(name, status, tier)|
+          u = IEnumUser.allocate
+          u.name = name
+          u.status = status
+          u.tier = tier
+          u.perms = IEnumPerms::None
+          u.save
+        end
+
+        IEnumUser.where(status: IEnumStatus::Pending).to_a.map(&.name).should eq(["b"])
+        IEnumUser.where(tier: IEnumTier::Gold).to_a.map(&.name).should eq(["c"])
+        IEnumUser.where(status: [IEnumStatus::Active, IEnumStatus::Archived]).to_a
+          .map(&.name).sort!.should eq(["a", "c"])
+        IEnumUser.where(tier: IEnumTier::Silver..IEnumTier::Gold).count.should eq(2)
+      end
+    end
+
     it "CHECK constraint rejects values outside the declared set" do
       backend.with_connection do |conn|
         Prostore::Migration::Runner.migrate(conn, [IEnumUser] of Prostore::Model.class)

@@ -48,12 +48,27 @@ module Prostore
   abstract class Model
     @__prostore_persisted : Bool = false
 
+    # Fields loaded by a `select` projection or assigned since; nil when the
+    # record is complete. `save` writes only these, so it cannot overwrite
+    # columns the query did not read.
+    @__prostore_loaded : Set(String)? = nil
+
     def persisted? : Bool
       @__prostore_persisted
     end
 
     def __prostore_mark_persisted! : Nil
       @__prostore_persisted = true
+    end
+
+    def __prostore_mark_partial!(columns : Array(String)) : Nil
+      @__prostore_loaded = columns.to_set
+    end
+
+    # Whether `save` may write this field.
+    protected def __prostore_writable?(name : String) : Bool
+      loaded = @__prostore_loaded
+      loaded.nil? || loaded.includes?(name)
     end
 
     # Per-subclass accumulators set up here, and the `macro finished` that
@@ -145,6 +160,31 @@ module Prostore
             end
           %}
 
+          # Validate: search and JSON indexes need matching field types (ADR-0018,
+          # ADR-0019).
+          {%
+            @type.constant("INDEXES").each do |i|
+              i[:columns].each do |col|
+                field = @type.constant("FIELDS").find { |candidate| candidate[:name] == col }
+                if i[:kind] == "search" && field[:portable_type] != "string"
+                  raise "search_index #{i[:tag]} on #{@type.name}: field #{col.id.symbolize} must be a String (ADR-0018)"
+                end
+                if i[:kind] == "search" && ["rank", "rowid"].includes?(col.id.stringify)
+                  raise "search_index #{i[:tag]} on #{@type.name}: SQLite FTS5 reserves the column name #{col.id} (ADR-0018)"
+                end
+                if i[:kind] == "json" && field[:portable_type] != "json"
+                  raise "json_index #{i[:tag]} on #{@type.name}: field #{col.id.symbolize} must be a JSON::Any (ADR-0019)"
+                end
+              end
+              if i[:kind] == "search"
+                pk = @type.constant("FIELDS").find { |field| field[:primary] }
+                unless pk && (pk[:portable_type] == "int32" || pk[:portable_type] == "int64")
+                  raise "search_index #{i[:tag]} on #{@type.name} requires an Int32 or Int64 primary key (ADR-0018)"
+                end
+              end
+            end
+          %}
+
           # Validate: `:set_default` on_delete/on_update requires `default:` on
           # the source field (ADR-0012).
           {%
@@ -206,6 +246,9 @@ module Prostore
                     columns: [{% for c in i[:columns] %}{{ c.id.stringify }},{% end %}] of ::String,
                     unique: {{ i[:unique] }},
                     where_sql: {{ i[:where_sql] }},
+                    kind: {{ i[:kind] }},
+                    language: {{ i[:language] }},
+                    path: {% if i[:path] %}[{% for key in i[:path] %}{{ key }},{% end %}] of ::String{% else %}nil{% end %},
                   ),
                 {% end %}
               ] of ::Prostore::Schema::Index,
@@ -285,6 +328,7 @@ module Prostore
 
             def {{ f[:name].id }}=(value : {{ f[:ruby_type] }}{{ f[:nullable] ? "".id : "?".id }})
               @{{ f[:name].id }} = value
+              @__prostore_loaded.try(&.add({{ f[:name].id.stringify }}))
             end
           {% end %}
 
@@ -309,7 +353,8 @@ module Prostore
           # BackfillCrystalLambda step for this model.
           def self.__prostore_run_backfill(adapter : ::Prostore::Adapter::Base,
                                           executor : ::Prostore::Adapter::Base::Executor,
-                                          tag : ::Int32) : ::Nil
+                                          tag : ::Int32,
+                                          live_names : ::Hash(::String, ::String) = {} of ::String => ::String) : ::Nil
             schema = prostore_schema
             column_names = schema.fields.map(&.name)
             pk_column = (schema.primary_key.try(&.name)) || raise ::Prostore::MigrationError.new(
@@ -332,6 +377,7 @@ module Prostore
                     ({{ f[:backfill_lambda] }}).call(row).as(::DB::Any)
                   {% end %}
                 },
+                live_names: live_names,
               )
               {% end %}
             {% end %}
@@ -371,6 +417,7 @@ module Prostore
                 raise ::Prostore::Error.new("Unknown column #{col} for {{ @type.name }} partial materialization")
               end
             end
+            instance.__prostore_mark_partial!(columns)
             instance.__prostore_mark_persisted!
             instance
           end
@@ -427,6 +474,13 @@ module Prostore
           def self.all : ::Prostore::Query::Builder(self)
             ::Prostore::Model.__prostore_builder_for(self)
           end
+
+          {% if @type.constant("INDEXES").any? { |i| i[:kind] == "search" } %}
+            # Full-text search, best match first. See `Query::Builder#search`.
+            def self.search(query : ::String, index : ::Int32? = nil) : ::Prostore::Query::Builder(self)
+              ::Prostore::Model.__prostore_builder_for(self).search(query, index)
+            end
+          {% end %}
 
           def self.find?(id_value) : self?
             pk = prostore_schema.primary_key.try(&.name) ||
@@ -507,18 +561,27 @@ module Prostore
                 @__prostore_persisted = true
               else
                 pk_value = @{{ pk_field[:name].id }}
+                if pk_value.nil?
+                  raise ::Prostore::Error.new(
+                    "Cannot save {{ @type.name }}: its primary key was not loaded. Include it in `select`."
+                  )
+                end
                 cols = [] of ::String
                 vals = [] of ::DB::Any
                 {% for f in @type.constant("FIELDS") %}
                   {% unless f[:primary] %}
+                    if __prostore_writable?({{ f[:name].id.stringify }})
                     cols << {{ f[:name].id.stringify }}
                     {% if f[:is_enum] %}
                       vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }})
                     {% else %}
                       vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }})
                     {% end %}
+                    end
                   {% end %}
                 {% end %}
+
+                return self if cols.empty?
 
                 ::Prostore::Records.update(
                   conn.adapter, conn.db, self.class.prostore_table_name,

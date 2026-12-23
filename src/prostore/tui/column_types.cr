@@ -18,6 +18,21 @@ module Prostore
         end
       end
 
+      # True if the column stores raw bytes, which the TUI shows and edits as hex.
+      def self.binary?(portable_type : String?, type_text : String) : Bool
+        if pt = portable_type
+          pt == "bytes"
+        else
+          t = type_text.upcase
+          t.includes?("BLOB") || t.includes?("BYTEA") || t.includes?("BINARY")
+        end
+      end
+
+      # Parse hex digits, ignoring whitespace and case. Nil if invalid.
+      def self.parse_hex(value : String) : Bytes?
+        value.gsub(/\s/, "").hexbytes?
+      end
+
       # True if the column stores a date / time / timestamp.
       def self.time?(portable_type : String?, type_text : String) : Bool
         if pt = portable_type

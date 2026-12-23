@@ -100,7 +100,23 @@ module Prostore
       # The primary key is treated as a single-column index covering the PK.
       def validate_indexes!(definition : Schema::Definition, report : Report = analyze(definition)) : Nil
         # Build the index list with the PK as a virtual single-column index.
-        all_indexes = definition.indexes.map { |i| {name: i.name, columns: i.columns} }
+        # A JSON index covers its path, written `column->key->key` as in the
+        # captured queries. A search index covers only `search`.
+        all_indexes = definition.indexes.reject(&.search?).map do |i|
+          path = i.path
+          {name: i.name, columns: path ? [(i.columns + path).join("->")] : i.columns}
+        end
+
+        if definition.indexes.none?(&.search?)
+          searching = definition.queries.find(&.calls.any? { |call| call.name == "search" })
+          if searching
+            raise Prostore::SchemaError.new(
+              "Named query #{searching.name.inspect} on table '#{definition.table_name}' uses `search`, " \
+              "but the model declares no search_index (ADR-0018)."
+            )
+          end
+        end
+
         if pk = definition.primary_key
           all_indexes << {name: "(primary key)", columns: [pk.name]}
         end

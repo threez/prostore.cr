@@ -14,7 +14,7 @@ module Prostore
       #   2. INSERT INTO __prostore_rebuild SELECT ... FROM <table>
       #   3. DROP TABLE <table>
       #   4. ALTER TABLE __prostore_rebuild RENAME TO <table>
-      #   5. Re-create every index that existed on the old table.
+      #   5. Re-create every index and trigger that existed on the old table.
       #
       # SQLite can rename a table in place (RENAME TO), and indexes on the
       # rebuilt table are dropped along with the original table. We capture
@@ -69,21 +69,21 @@ module Prostore
             "ALTER TABLE #{adapter.quote_ident(rebuild_table)} RENAME TO #{adapter.quote_ident(table)}"
           )
 
-          # 5. Re-create indexes.
+          # 5. Re-create indexes and triggers.
           existing_indexes_sql.each do |sql|
             executor.exec(sql)
           end
         end
 
-        # Capture each non-PK index's CREATE INDEX statement from
-        # sqlite_master so we can re-issue after rebuild. PK indexes are
-        # implicit and don't appear here.
+        # Capture the CREATE statement of each non-PK index and each trigger of the
+        # table from sqlite_master so we can re-issue them after the rebuild.
+        # Search indexes depend on their triggers (ADR-0018).
         def capture_index_statements(executor : Prostore::Adapter::Base::Executor,
                                      table : String) : Array(String)
           stmts = [] of String
           executor.query_each(
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? " \
-            "AND sql IS NOT NULL",
+            "SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = ? " \
+            "AND sql IS NOT NULL ORDER BY type",
             table
           ) do |rs|
             stmts << rs.read(String)

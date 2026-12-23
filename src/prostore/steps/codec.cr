@@ -192,6 +192,9 @@ module Prostore
           columns:   i.columns,
           unique:    i.unique,
           where_sql: i.where_sql,
+          kind:      i.kind,
+          language:  i.language,
+          path:      i.path,
         }
       end
 
@@ -202,6 +205,9 @@ module Prostore
           columns: j["columns"].as_a.map(&.as_s),
           unique: j["unique"].as_bool,
           where_sql: j["where_sql"]?.try(&.as_s?),
+          kind: j["kind"]?.try(&.as_s?) || "btree",
+          language: j["language"]?.try(&.as_s?),
+          path: j["path"]?.try(&.as_a?).try(&.map(&.as_s)),
         )
       end
 

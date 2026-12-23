@@ -7,8 +7,8 @@ require "../schema/enum_member"
 
 module Prostore
   module TUI
-    # All row values are returned as String? (nil preserved, everything else
-    # stringified). This sidesteps the PG vs SQLite DB::Any union mismatch and
+    # All row values are returned as String? (nil preserved, binary as
+    # hex, everything else stringified). This sidesteps the PG vs SQLite DB::Any union mismatch and
     # is perfectly fine for a display/edit TUI.
     alias RowVal = String?
     alias Row = Array(RowVal)
@@ -69,7 +69,7 @@ module Prostore
               row = Row.new(rs.column_count)
               rs.column_count.times do
                 v = rs.read
-                row << (v.nil? ? nil : v.to_s)
+                row << display_value(v)
               end
               rows << row
             end
@@ -94,7 +94,7 @@ module Prostore
               row = {} of String => RowVal
               names.each do |name|
                 v = rs.read
-                row[name] = v.nil? ? nil : v.to_s
+                row[name] = display_value(v)
               end
               result = row
             end
@@ -104,9 +104,10 @@ module Prostore
         result
       end
 
+      # Values are strings, `Bytes` for binary columns, or nil.
       # `data` values may be nil to bind explicit NULL.  Columns the caller
       # wants the database default for should simply be omitted from `data`.
-      def insert_row(table : String, data : Hash(String, String?)) : Nil
+      def insert_row(table : String, data : Hash) : Nil
         return if data.empty?
         qt = @conn.adapter.quote_ident(table)
         cols = data.keys.map { |k| @conn.adapter.quote_ident(k) }.join(", ")
@@ -116,7 +117,7 @@ module Prostore
       end
 
       def update_cell(table : String, pk_col : String, pk_val : String,
-                      column : String, value : String?) : Nil
+                      column : String, value : (String | Bytes)?) : Nil
         qt = @conn.adapter.quote_ident(table)
         qcol = @conn.adapter.quote_ident(column)
         qpk = @conn.adapter.quote_ident(pk_col)
@@ -124,6 +125,18 @@ module Prostore
         ph2 = @conn.adapter.placeholder(2)
         sql = "UPDATE #{qt} SET #{qcol} = #{ph1} WHERE #{qpk} = #{ph2}"
         @conn.exec(sql, args: [value.as(::DB::Any), pk_val.as(::DB::Any)])
+      end
+
+      # Write several columns of one row in a single statement.
+      def update_row(table : String, pk_col : String, pk_val : String,
+                     data : Hash) : Nil
+        return if data.empty?
+        sets = data.keys.map_with_index(1) do |col, idx|
+          "#{@conn.adapter.quote_ident(col)} = #{@conn.adapter.placeholder(idx)}"
+        end
+        sql = "UPDATE #{@conn.adapter.quote_ident(table)} SET #{sets.join(", ")} " \
+              "WHERE #{@conn.adapter.quote_ident(pk_col)} = #{@conn.adapter.placeholder(data.size + 1)}"
+        @conn.exec(sql, args: data.values.map(&.as(::DB::Any)) << pk_val.as(::DB::Any))
       end
 
       def delete_row(table : String, pk_col : String, pk_val : String) : Nil
@@ -187,6 +200,15 @@ module Prostore
         result
       rescue
         {} of String => EnumColumn
+      end
+
+      # Binary values are shown as hex, which can be edited and converted back.
+      private def display_value(value) : RowVal
+        case value
+        when Nil   then nil
+        when Bytes then value.hexstring
+        else            value.to_s
+        end
       end
 
       # Builds the ` WHERE …` fragment (leading space included) and the

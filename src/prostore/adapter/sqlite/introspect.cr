@@ -1,6 +1,7 @@
 require "db"
 require "../live_state"
 require "../base"
+require "./search"
 
 module Prostore
   module Adapter
@@ -12,17 +13,24 @@ module Prostore
       module Introspect
         extend self
 
-        # User tables (excludes sqlite_* internals; the planner caller
+        # User tables (excludes sqlite_* internals and the tables behind FTS5 indexes; the planner caller
         # filters out our prostore_* bookkeeping).
         def table_names(executor : Prostore::Adapter::Base::Executor) : Array(String)
           names = [] of String
+          fts = Set(String).new
           executor.query_each(
-            "SELECT name FROM sqlite_master WHERE type = 'table' " \
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' " \
             "AND name NOT LIKE 'sqlite_%' ORDER BY name"
           ) do |rs|
-            names << rs.read(String)
+            name = rs.read(String)
+            sql = rs.read(String?)
+            names << name
+            if sql && sql.matches?(/\ACREATE VIRTUAL TABLE.*USING fts5/im)
+              fts << name
+              Search::SHADOW_SUFFIXES.each { |suffix| fts << name + suffix }
+            end
           end
-          names
+          names.reject { |name| fts.includes?(name) }
         end
 
         def columns(executor : Prostore::Adapter::Base::Executor, table : String) : Array(LiveColumn)
@@ -76,7 +84,8 @@ module Prostore
 
             cols = [] of String
             executor.query_each("SELECT name FROM pragma_index_info(?)", row[:name]) do |rs2|
-              cols << rs2.read(String)
+              # NULL for an expression, as in a JSON index.
+              rs2.read(String?).try { |col| cols << col }
             end
 
             where_sql = nil
@@ -93,6 +102,15 @@ module Prostore
               columns: cols,
               unique: row[:uniq],
               where_sql: where_sql,
+            )
+          end
+
+          Search.live_names(executor, table).each do |name|
+            out << LiveIndex.new(
+              name: name,
+              columns: columns(executor, name).map(&.name),
+              unique: false,
+              where_sql: nil,
             )
           end
           out

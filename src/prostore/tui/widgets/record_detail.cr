@@ -75,6 +75,7 @@ module Prostore
       def set_row_value(col_name : String, value : String) : Nil
         @row[col_name] = value
         @dirty << col_name
+        @schema.columns.find { |col| col.name == col_name }.try { |col| validate_edit(col, value) }
       end
 
       def render : Nil
@@ -382,7 +383,10 @@ module Prostore
           @field_errors.delete(col.name)
           return
         end
-        if ColumnTypes.time?(pt, col.type_text)
+        if ColumnTypes.binary?(pt, col.type_text)
+          set_error(col, !ColumnTypes.parse_hex(value).nil?,
+            "invalid hex — expected pairs of 0-9 a-f")
+        elsif ColumnTypes.time?(pt, col.type_text)
           set_error(col, ::TUI::Validation.valid_time?(value),
             "invalid time — expected YYYY-MM-DD HH:MM:SS")
         elsif ColumnTypes.int?(pt, col.type_text)
@@ -747,21 +751,37 @@ module Prostore
       end
 
       private def save : Nil
+        # Stay on the record and show the error instead of writing bad values.
+        if invalid = @schema.columns.index { |col| @field_errors.has_key?(col.name) }
+          @cursor = invalid
+          return
+        end
         if @is_new
           # Pass nullable values through as-is — nil binds to NULL.  Columns
           # the user never touched aren't in @row and are omitted, so the
           # database default applies for them.
-          @browser.insert_row(@table, @row)
+          @browser.insert_row(@table, storage_values(@row))
           @on_close.try &.call
         else
           pk = @pk_col
           return unless pk
-          @row.each do |col_name, val|
-            next if col_name == pk
-            @browser.update_cell(@table, pk, @pk_val, col_name, val)
-          end
+          # Only edited columns, so untouched values are never rewritten.
+          @browser.update_row(@table, pk, @pk_val,
+            storage_values(@row.select { |col_name, _| col_name != pk && @dirty.includes?(col_name) }))
           reload
         end
+      end
+
+      # Convert edited hex back to bytes; every other value is bound as a string.
+      private def storage_values(values : Hash(String, RowVal)) : Hash(String, (String | Bytes)?)
+        binary = @schema.columns.compact_map do |col|
+          col.name if ColumnTypes.binary?(@portable_types[col.name]?, col.type_text)
+        end
+        result = {} of String => (String | Bytes)?
+        values.each do |name, value|
+          result[name] = value && binary.includes?(name) ? ColumnTypes.parse_hex(value) : value
+        end
+        result
       end
 
       private def delete_and_close : Nil

@@ -23,3 +23,7 @@ Format follows Michael Nygard's lightweight convention.
 | 0013 | [Auto-increment primary keys (sequence portability scope)](0013-auto-increment-primary-keys.md) | Accepted (2026-05-08) |
 | 0014 | [DSL surface](0014-dsl-surface.md) | Accepted (2026-05-08), extended by 0015 |
 | 0015 | [Custom column types — UUID, BigDecimal, JSON::Any, Array(T)](0015-custom-types.md) | Accepted (2026-05-09) |
+| 0016 | [Native Crystal enums](0016-native-enums.md) | Accepted (2026-05-15) |
+| 0017 | [Customisable enum wire format](0017-enum-wire-format.md) | Accepted (2026-05-15) |
+| 0018 | [Full-text search indexes](0018-full-text-search.md) | Accepted (2026-12-23) |
+| 0019 | [JSON path indexes](0019-json-indexes.md) | Accepted (2026-12-23) |
