@@ -166,7 +166,8 @@ module Prostore
             "SELECT setval(pg_get_serial_sequence(#{adapter.placeholder(1)}, #{adapter.placeholder(2)}), " \
             "(SELECT COALESCE(MAX(#{adapter.quote_ident(step.column_name)}), 1) " \
             "FROM #{adapter.quote_ident(step.table_name)}))",
-            step.table_name, step.column_name,
+            # Parsed as an identifier, so it has to be quoted.
+            adapter.quote_ident(step.table_name), step.column_name,
           )
         else
           raise Prostore::MigrationError.new("ResetSequence not implemented for adapter #{adapter.class}")
@@ -266,17 +267,15 @@ module Prostore
         end
       end
 
-      # AlterEnumMembers finds the CHECK by a name that contains the column name.
+      # Keep the name of the CHECK in line with the column name, so that a new
+      # column can take the old name.
       private def rename_enum_check(adapter, executor, step : Kind::RenameColumn) : Nil
         row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_COLUMN, step.tag)
         field = enum_field_from(row)
         return if field.nil?
-        old_name = field.copy_with(name: step.from_name).enum_check_constraint_name(step.table_name)
+        old_name = Prostore::Adapter::Postgres::Introspect.enum_checks(executor, step.table_name, step.to_name).first?
         new_name = field.enum_check_constraint_name(step.table_name)
-        exists = executor.scalar(
-          "SELECT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid " \
-          "WHERE c.conname = $1 AND t.relname = $2)", old_name, step.table_name).as(Bool)
-        return unless exists
+        return if old_name.nil? || old_name == new_name
         executor.exec(
           "ALTER TABLE #{adapter.quote_ident(step.table_name)} " \
           "RENAME CONSTRAINT #{adapter.quote_ident(old_name)} TO #{adapter.quote_ident(new_name)}")
@@ -301,13 +300,7 @@ module Prostore
       # and won't use it for queries. We drop it CONCURRENTLY before
       # retrying so the next CREATE INDEX CONCURRENTLY can succeed.
       private def run_add_index_concurrent_pg(adapter, executor, step : Kind::AddIndex) : Nil
-        invalid = executor.scalar(<<-SQL, step.index.name).as(Bool)
-          SELECT EXISTS (
-            SELECT 1 FROM pg_class c
-            JOIN pg_index i ON i.indexrelid = c.oid
-            WHERE c.relname = #{adapter.placeholder(1)} AND NOT i.indisvalid
-          )
-          SQL
+        invalid = Prostore::Adapter::Postgres::Introspect.invalid_index?(executor, step.index.name)
 
         if invalid
           executor.exec(
@@ -632,10 +625,7 @@ module Prostore
         on_del = Prostore::Adapter::Postgres::DDL.render_action(fk.on_delete)
         on_upd = Prostore::Adapter::Postgres::DDL.render_action(fk.on_update)
 
-        already_present = executor.scalar(
-          "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = #{adapter.placeholder(1)})",
-          fk.name
-        ).as(Bool)
+        already_present = Prostore::Adapter::Postgres::Introspect.constraint?(executor, step.table_name, fk.name)
 
         unless already_present
           executor.exec(
@@ -763,7 +753,10 @@ module Prostore
         check_body = new_check[body_index + 1..]
         qt = adapter.quote_ident(step.table_name)
         qc = adapter.quote_ident(constraint_name)
-        executor.exec("ALTER TABLE #{qt} DROP CONSTRAINT IF EXISTS #{qc}")
+        # Older versions kept the constraint name when a column was renamed.
+        Prostore::Adapter::Postgres::Introspect.enum_checks(executor, step.table_name, step.field.name).each do |name|
+          executor.exec("ALTER TABLE #{qt} DROP CONSTRAINT #{adapter.quote_ident(name)}")
+        end
         executor.exec("ALTER TABLE #{qt} ADD CONSTRAINT #{qc} #{check_body}")
       end
 

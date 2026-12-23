@@ -141,19 +141,43 @@ module Prostore
           "ILIKE"
         end
 
+        # URL options that both crystal-pg and libpq know, with the environment
+        # variable libpq reads them from.
+        private PG_DUMP_ENV = {
+          "sslmode"          => "PGSSLMODE",
+          "sslcert"          => "PGSSLCERT",
+          "sslkey"           => "PGSSLKEY",
+          "sslrootcert"      => "PGSSLROOTCERT",
+          "application_name" => "PGAPPNAME",
+        }
+
         def backup(dest : String) : Nil
           uri = URI.parse(@url)
+          params = URI::Params.parse(uri.query || "")
           args = ["-Fp", "-f", dest]
-          if host = uri.host
+          if host = uri.hostname.presence || params["host"]?
             args += ["-h", host]
           end
-          args += ["-p", uri.port.to_s] if uri.port
+          if port = uri.port || params["port"]?
+            args += ["-p", port.to_s]
+          end
           if user = uri.user
             args += ["-U", user]
           end
           db_name = uri.path.lstrip('/')
           args << db_name unless db_name.empty?
-          env = {"PGPASSWORD" => uri.password || ""}
+
+          # The password is not an argument, because other users could see it.
+          # Without one, pg_dump looks in PGPASSWORD and .pgpass itself.
+          env = {} of String => String
+          if password = uri.password
+            env["PGPASSWORD"] = password
+          end
+          PG_DUMP_ENV.each do |option, variable|
+            if value = params[option]?
+              env[variable] = value
+            end
+          end
           stderr = IO::Memory.new
           result = Process.run("pg_dump", args: args, env: env,
             input: Process::Redirect::Close,

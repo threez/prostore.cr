@@ -7,13 +7,23 @@ module Prostore
     module Postgres
       # PostgreSQL introspection via information_schema and pg_catalog
       # (ADR-0010 drift detection backbone).
+      #
+      # Everything is looked up in `current_schema()`, the schema in which
+      # `CREATE TABLE` without a schema name creates tables. Names are compared
+      # as they are, so mixed-case names work.
       module Introspect
         extend self
+
+        # Selects the oid of the table $1.
+        private TABLE_OID = <<-SQL
+          (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.relname = $1 AND n.nspname = current_schema() AND c.relkind IN ('r', 'p'))
+          SQL
 
         def table_names(executor : Prostore::Adapter::Base::Executor) : Array(String)
           out = [] of String
           executor.query_each(
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
+            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename"
           ) do |rs|
             out << rs.read(String)
           end
@@ -25,7 +35,7 @@ module Prostore
           executor.query_each(<<-SQL, table) do |rs|
             SELECT column_name, data_type, is_nullable, column_default, is_identity
             FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = $1
+            WHERE table_schema = current_schema() AND table_name = $1
             ORDER BY ordinal_position
             SQL
             rows << {
@@ -43,7 +53,7 @@ module Prostore
             SELECT a.attname
             FROM pg_index i
             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-            WHERE i.indrelid = ($1::regclass) AND i.indisprimary
+            WHERE i.indrelid = #{TABLE_OID} AND i.indisprimary
             SQL
             pk_set << rs.read(String)
           end
@@ -73,7 +83,7 @@ module Prostore
             JOIN pg_index ix ON ix.indrelid = t.oid
             JOIN pg_class i ON i.oid = ix.indexrelid
             JOIN pg_am am ON am.oid = i.relam
-            WHERE t.relname = $1 AND NOT ix.indisprimary
+            WHERE t.oid = #{TABLE_OID} AND NOT ix.indisprimary
             SQL
             name = rs.read(String)
             uniq = rs.read(Bool)
@@ -92,51 +102,76 @@ module Prostore
 
         def foreign_keys(executor : Prostore::Adapter::Base::Executor, table : String) : Array(LiveForeignKey)
           out = [] of LiveForeignKey
-          # Group by constraint name; aggregate src/tgt columns ordered by position.
-          constraints = {} of String => {table_name: String, src_cols: Array(String), ref_table: String, tgt_cols: Array(String), on_delete: Symbol, on_update: Symbol}
-
+          current = nil
+          # One row per column pair, in the order of the declaration.
           executor.query_each(<<-SQL, table) do |rs|
-            SELECT tc.constraint_name, tc.table_name,
-                   kcu.column_name, ccu.table_name AS ref_table, ccu.column_name AS ref_column,
-                   rc.delete_rule, rc.update_rule
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-            JOIN information_schema.referential_constraints rc
-              ON tc.constraint_name = rc.constraint_name
-            JOIN information_schema.constraint_column_usage ccu
-              ON ccu.constraint_name = tc.constraint_name
-            WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_name = $1
-            ORDER BY kcu.ordinal_position
+            SELECT con.conname, src.attname, ref.relname, tgt.attname,
+                   con.confdeltype::text, con.confupdtype::text
+            FROM pg_constraint con
+            JOIN pg_class ref ON ref.oid = con.confrelid
+            CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS pair(src, tgt, position)
+            JOIN pg_attribute src ON src.attrelid = con.conrelid AND src.attnum = pair.src
+            JOIN pg_attribute tgt ON tgt.attrelid = con.confrelid AND tgt.attnum = pair.tgt
+            WHERE con.contype = 'f' AND con.conrelid = #{TABLE_OID}
+            ORDER BY con.conname, pair.position
             SQL
-            cname = rs.read(String)
-            tname = rs.read(String)
-            src_col = rs.read(String)
+            name = rs.read(String)
+            source = rs.read(String)
             ref_table = rs.read(String)
-            tgt_col = rs.read(String)
-            del_rule = rs.read(String)
-            upd_rule = rs.read(String)
+            target = rs.read(String)
+            on_delete = parse_action(rs.read(String))
+            on_update = parse_action(rs.read(String))
 
-            entry = constraints[cname]? ||
-                    {table_name: tname, src_cols: [] of String, ref_table: ref_table,
-                     tgt_cols: [] of String, on_delete: parse_action(del_rule),
-                     on_update: parse_action(upd_rule)}
-            entry[:src_cols] << src_col
-            entry[:tgt_cols] << tgt_col
-            constraints[cname] = entry
-          end
-
-          constraints.each do |name, entry|
-            out << LiveForeignKey.new(
-              name: name,
-              columns: entry[:src_cols],
-              references_table: entry[:ref_table],
-              references_columns: entry[:tgt_cols],
-              on_delete: entry[:on_delete],
-              on_update: entry[:on_update],
-            )
+            if current.nil? || current.name != name
+              current = LiveForeignKey.new(
+                name: name,
+                columns: [] of String,
+                references_table: ref_table,
+                references_columns: [] of String,
+                on_delete: on_delete,
+                on_update: on_update,
+              )
+              out << current
+            end
+            current.columns << source
+            current.references_columns << target
           end
           out
+        end
+
+        # Whether `table` has a constraint with this name. Other tables may have
+        # one as well.
+        def constraint?(executor : Prostore::Adapter::Base::Executor, table : String, name : String) : Bool
+          executor.scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = #{TABLE_OID} AND conname = $2)",
+            table, name).as(Bool)
+        end
+
+        # The CHECK constraints prostore created for an enum column. The name
+        # contains the name the column had at that time (ADR-0016).
+        def enum_checks(executor : Prostore::Adapter::Base::Executor, table : String, column : String) : Array(String)
+          names = [] of String
+          executor.query_each(<<-SQL, table, column) do |rs|
+            SELECT con.conname FROM pg_constraint con
+            JOIN pg_attribute a ON a.attrelid = con.conrelid AND con.conkey = ARRAY[a.attnum]
+            WHERE con.conrelid = #{TABLE_OID} AND con.contype = 'c' AND a.attname = $2
+            ORDER BY con.conname
+            SQL
+            names << rs.read(String)
+          end
+          names.select(&.ends_with?("_enum_chk"))
+        end
+
+        # Whether a failed CREATE INDEX CONCURRENTLY left this index behind.
+        def invalid_index?(executor : Prostore::Adapter::Base::Executor, name : String) : Bool
+          executor.scalar(<<-SQL, name).as(Bool)
+            SELECT EXISTS (
+              SELECT 1 FROM pg_index i
+              JOIN pg_class c ON c.oid = i.indexrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relname = $1 AND n.nspname = current_schema() AND NOT i.indisvalid
+            )
+            SQL
         end
 
         def table(executor : Prostore::Adapter::Base::Executor, name : String) : LiveTable
@@ -148,14 +183,14 @@ module Prostore
           )
         end
 
-        private def parse_action(s : String) : Symbol
-          case s
-          when "NO ACTION"   then :no_action
-          when "RESTRICT"    then :restrict
-          when "CASCADE"     then :cascade
-          when "SET NULL"    then :set_null
-          when "SET DEFAULT" then :set_default
-          else                    :no_action
+        # The action codes of pg_constraint.
+        private def parse_action(code : String) : Symbol
+          case code
+          when "r" then :restrict
+          when "c" then :cascade
+          when "n" then :set_null
+          when "d" then :set_default
+          else          :no_action
           end
         end
       end

@@ -1078,6 +1078,16 @@ conn.adapter                           # Prostore::Adapter::Base
 conn.close
 ```
 
+### PostgreSQL schemas
+
+prostore works in the first schema of the connection's `search_path`
+(`current_schema()`), normally `public`. To use another one, set it for the database
+role, so that it applies to every pooled connection:
+
+```sql
+ALTER ROLE app SET search_path = app_schema;
+```
+
 ### SQLite URL parameters
 
 Several SQLite pragmas can be passed as URL query parameters and are applied
@@ -1246,7 +1256,8 @@ copy. Requires SQLite 3.27.0 or later (released 2019).
 
 Shells out to `pg_dump` (plain-text format). `pg_dump` must be available in
 `PATH`. Connection parameters (host, port, user, database) are derived from
-`DATABASE_URL`; the password is passed via `PGPASSWORD`.
+`DATABASE_URL`, as are `sslmode`, `sslcert`, `sslkey` and `sslrootcert`. A password in
+the URL is passed via `PGPASSWORD`; without one, `pg_dump` uses `.pgpass`.
 
 ### Cron examples
 
