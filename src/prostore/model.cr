@@ -1,3 +1,5 @@
+require "json"
+require "./connection"
 require "./schema"
 require "./schema/fingerprint"
 require "./types"
@@ -69,6 +71,12 @@ module Prostore
     protected def __prostore_writable?(name : String) : Bool
       loaded = @__prostore_loaded
       loaded.nil? || loaded.includes?(name)
+    end
+
+    # A field has been assigned, so `save` may write it even if it was not
+    # selected.
+    protected def __prostore_assigned(name : String) : Nil
+      @__prostore_loaded.try(&.add(name))
     end
 
     # Per-subclass accumulators set up here, and the `macro finished` that
@@ -348,9 +356,83 @@ module Prostore
 
             def {{ f[:name].id }}=(value : {{ f[:ruby_type] }}{{ f[:nullable] ? "".id : "?".id }})
               @{{ f[:name].id }} = value
-              @__prostore_loaded.try(&.add({{ f[:name].id.stringify }}))
+              __prostore_assigned({{ f[:name].id.stringify }})
+              value
             end
           {% end %}
+
+          # The fields as they are stored in the database (ADR-0022). Values that
+          # cannot change in place are kept as they are. JSON and arrays are kept
+          # as text and bytes as a hash, to notice changes inside of them.
+          struct ProstoreStored
+            {% for f in @type.constant("FIELDS") %}
+              {% text = f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
+              property {{ f[:name].id }} : {{ text ? "::String".id : (f[:portable_type] == "bytes" ? "::UInt64".id : f[:ruby_type]) }}? = nil
+            {% end %}
+
+            # False if the stored value is not known. `save` writes it then.
+            # Declared together, because each would take 8 bytes between the values.
+            {% for f in @type.constant("FIELDS") %}
+              property? known_{{ f[:name].id }} : ::Bool = false
+            {% end %}
+          end
+
+          @[::JSON::Field(ignore: true)]
+          @__prostore_stored : ProstoreStored = ProstoreStored.new
+
+          {% for f in @type.constant("FIELDS") %}
+            # Called when the field was read. `text` is what the database
+            # returned for a JSON or array field, if it is available.
+            protected def __prostore_remember_{{ f[:name].id }}(text : ::String? = nil) : ::Nil
+              {% if f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
+                @__prostore_stored.{{ f[:name].id }} = text || @{{ f[:name].id }}.try(&.to_json)
+              {% elsif f[:portable_type] == "bytes" %}
+                @__prostore_stored.{{ f[:name].id }} = @{{ f[:name].id }}.try(&.hash)
+              {% else %}
+                @__prostore_stored.{{ f[:name].id }} = @{{ f[:name].id }}
+              {% end %}
+              @__prostore_stored.known_{{ f[:name].id }} = true
+            end
+          {% end %}
+
+          # The current values, in the form they are remembered.
+          protected def __prostore_snapshot : ProstoreStored
+            current = ProstoreStored.new
+            {% for f in @type.constant("FIELDS") %}
+              {% if f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") %}
+                current.{{ f[:name].id }} = @{{ f[:name].id }}.try(&.to_json)
+              {% elsif f[:portable_type] == "bytes" %}
+                current.{{ f[:name].id }} = @{{ f[:name].id }}.try(&.hash)
+              {% else %}
+                current.{{ f[:name].id }} = @{{ f[:name].id }}
+              {% end %}
+              current.known_{{ f[:name].id }} = true
+            {% end %}
+            current
+          end
+
+          # The fields at `positions` were written with the values in `current`.
+          # In a transaction this counts only after the commit: a rollback would
+          # undo it, and `save` has to write them again.
+          protected def __prostore_mark_stored(conn : ::Prostore::Connection, current : ProstoreStored,
+                                               positions : ::Enumerable(::Int32)) : ::Nil
+            if conn.in_transaction?
+              __prostore_copy_stored(ProstoreStored.new, positions)
+            end
+            conn.on_commit { __prostore_copy_stored(current, positions) }
+          end
+
+          private def __prostore_copy_stored(source : ProstoreStored, positions : ::Enumerable(::Int32)) : ::Nil
+            positions.each do |position|
+              case position
+              {% for f, position in @type.constant("FIELDS") %}
+              when {{ position }}
+                @__prostore_stored.{{ f[:name].id }} = source.{{ f[:name].id }}
+                @__prostore_stored.known_{{ f[:name].id }} = source.known_{{ f[:name].id }}?
+              {% end %}
+              end
+            end
+          end
 
           # Run an eager Crystal-lambda backfill for the given column tag.
           # Iterates rows where the column IS NULL, calls the lambda, writes
@@ -447,7 +529,8 @@ module Prostore
             \{% elsif pt == "decimal" %}
               \{{ instance }}.\{{ f[:name].id }} = ::Prostore::Records.read_decimal(\{{ rs }})
             \{% elsif pt == "json" %}
-              \{{ instance }}.\{{ f[:name].id }} = ::Prostore::Records.read_json(\{{ rs }})
+              ___json, ___raw = ::Prostore::Records.read_json_text(\{{ rs }})
+              \{{ instance }}.\{{ f[:name].id }} = ___json
             \{% elsif pt.starts_with?("array_") %}
               ___raw = ::Prostore::Records.read_array_json(\{{ rs }})
               \{{ instance }}.\{{ f[:name].id }} = ___raw.try { |s| \{{ f[:ruby_type] }}.from_json(s) }
@@ -469,6 +552,11 @@ module Prostore
               \{{ instance }}.\{{ f[:name].id }} = ___raw.try { |i| \{{ f[:enum_class_id].id }}.from_value(i) }
             \{% else %}
               \{{ instance }}.\{{ f[:name].id }} = \{{ rs }}.read(\{{ f[:ruby_type] }})
+            \{% end %}
+            \{% if pt == "json" || pt.starts_with?("array_") %}
+              \{{ instance }}.__prostore_remember_\{{ f[:name].id }}(___raw)
+            \{% else %}
+              \{{ instance }}.__prostore_remember_\{{ f[:name].id }}
             \{% end %}
           end
 
@@ -593,6 +681,8 @@ module Prostore
                 end
               {% end %}
               @__prostore_persisted = true
+              __prostore_mark_stored(::Prostore.default_connection, __prostore_snapshot,
+                0...{{ @type.constant("FIELDS").size }})
             end
 
             protected def __prostore_complete? : ::Bool
@@ -632,7 +722,8 @@ module Prostore
               )
             end
 
-            # INSERT (not yet persisted) or UPDATE (already persisted).
+            # INSERT (not yet persisted) or UPDATE (already persisted). An UPDATE
+            # writes only the fields that have changed (ADR-0022).
             def save : self
               conn = ::Prostore.default_connection
 
@@ -652,9 +743,14 @@ module Prostore
                 end
                 cols = [] of ::String
                 vals = [] of ::DB::Any
-                {% for f in @type.constant("FIELDS") %}
+                current = __prostore_snapshot
+                written = [] of ::Int32
+                {% for f, position in @type.constant("FIELDS") %}
                   {% unless f[:primary] %}
-                    if __prostore_writable?({{ f[:name].id.stringify }})
+                    if __prostore_writable?({{ f[:name].id.stringify }}) &&
+                       !(@__prostore_stored.known_{{ f[:name].id }}? && ::Prostore::Records.{{ f[:portable_type] == "json" || f[:portable_type].starts_with?("array_") ? "same_json?".id : "same?".id }}(
+                         @__prostore_stored.{{ f[:name].id }}, current.{{ f[:name].id }}))
+                    written << {{ position }}
                     cols << {{ f[:name].id.stringify }}
                     {% if f[:is_enum] %}
                       vals << ::Prostore::Records.coerce_for_write(@{{ f[:name].id }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }})
@@ -682,6 +778,7 @@ module Prostore
                     "Cannot save {{ @type.name }}: there is no row with primary key #{pk_value} any more"
                   )
                 end
+                __prostore_mark_stored(conn, current, written)
               end
               self
             end

@@ -475,13 +475,17 @@ user.email = "new@example.com"
 user.save        # UPDATE
 ```
 
+The UPDATE contains only the fields that have changed since the record was loaded or
+saved, so changes that others made to other fields are kept (ADR-0022). Without changes,
+`save` does nothing.
+
 ### Deleting records
 
 ```crystal
 user.destroy     # DELETE WHERE id = <pk>
 ```
 
-`save` raises if the row no longer exists. After `destroy`, `save` inserts the record again.
+`save` raises if it has changes to write and the row no longer exists. After `destroy`, `save` inserts the record again.
 
 ### Writing many rows
 

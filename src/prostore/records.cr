@@ -63,6 +63,26 @@ module Prostore
       end
     end
 
+    # ---- Comparisons for `save` (ADR-0022) ---------------------------------
+
+    # Whether the stored value of a field is still current.
+    def same?(stored, current) : Bool
+      stored == current
+    end
+
+    # `==` takes 0.0 and -0.0 for the same.
+    def same?(stored : ::Float, current : ::Float) : Bool
+      stored == current && stored.sign_bit == current.sign_bit
+    end
+
+    # The database may format JSON differently, so a different text is parsed
+    # before it counts as a change.
+    def same_json?(stored : String?, current : String?) : Bool
+      return true if stored == current
+      return false if stored.nil? || current.nil?
+      ::JSON.parse(stored).to_json == current
+    end
+
     # ---- Defaults given as enum members or wire names ----------------------
 
     # The SQL literal for `default: Color::Red`.
@@ -108,12 +128,17 @@ module Prostore
     end
 
     def read_json(rs : ::DB::ResultSet) : ::JSON::Any?
+      read_json_text(rs).first
+    end
+
+    # The value and, if the database returned one, its text.
+    def read_json_text(rs : ::DB::ResultSet) : {::JSON::Any?, ::String?}
       raw = rs.read
       case raw
-      when ::JSON::Any        then raw
-      when ::JSON::PullParser then ::JSON::Any.new(raw)
-      when ::Nil              then nil
-      when ::String           then raw.empty? ? nil : ::JSON.parse(raw)
+      when ::JSON::Any        then {raw, nil}
+      when ::JSON::PullParser then {::JSON::Any.new(raw), nil}
+      when ::Nil              then {nil, nil}
+      when ::String           then raw.empty? ? {nil, nil} : {::JSON.parse(raw), raw}
       else
         raise ::Prostore::Error.new("Unexpected wire type for JSON column: #{raw.class}")
       end
