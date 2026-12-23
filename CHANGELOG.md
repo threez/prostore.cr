@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
 ### Added
 
 - Full-text search: `search_index 1, [:title, :body], language: :english` and `Model.search("text")`, with FTS5 on
@@ -27,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The index check of named queries includes `Q.eq`, `Q.null?`, `Q.not_null?` and predicates nested in `Q.all`, `Q.any`
   and `Q.not`. Queries that passed before may now need an index.
 - `save` raises if the record was deleted in the meantime, and `persisted?` is false after `destroy`.
+- On SQLite, comparing a `BigDecimal` by size (`Q.lt`, `Q.gt`, ranges) raises, because decimals are stored as text there.
+- Custom adapters: `insert_returning_id` with an argument array takes `id_column`. `Query::Builder.new` takes a
+  `Connection` instead of an adapter and a database.
 
 ### Fixed
 
