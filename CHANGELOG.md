@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `save` updates only the fields that have changed. Two processes that change different fields of the same record no
   longer overwrite each other (ADR-0022). Without changes, `save` runs no statement, so it does not raise if the row was
   deleted. Records need more memory.
+- Records with `Time` fields load faster on SQLite.
 
 ## [0.8.0] - 2026-12-23
 

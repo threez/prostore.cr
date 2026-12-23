@@ -177,6 +177,54 @@ module Prostore
       end
     end
 
+    # Read a `Time` or `Time?`. SQLite stores times as text, and the driver's
+    # `Time.parse` takes most of the time needed to load a simple record.
+    def read_time(rs : ::DB::ResultSet, type : T.class) : T forall T
+      return rs.read(T) unless rs.is_a?(::SQLite3::ResultSet)
+      {% if T.nilable? %}
+        rs.read(::String?).try { |text| parse_sqlite_time(text) }
+      {% else %}
+        parse_sqlite_time(rs.read(::String))
+      {% end %}
+    end
+
+    # Parses the formats that the driver and `CURRENT_TIMESTAMP` write. All other
+    # texts are left to the driver's formats, including the errors they raise.
+    def parse_sqlite_time(text : String) : ::Time
+      parse_plain_time(text.to_slice) || begin
+        format = text.includes?('.') ? ::SQLite3::DATE_FORMAT_SUBSECOND : ::SQLite3::DATE_FORMAT_SECOND
+        ::Time.parse(text, format, ::Time::Location::UTC)
+      end
+    end
+
+    TIME_SEPARATORS = { {4, '-'}, {7, '-'}, {10, ' '}, {13, ':'}, {16, ':'} }
+
+    # `YYYY-MM-DD HH:MM:SS`, optionally with `.mmm`; nil for anything else.
+    private def parse_plain_time(text : Bytes) : ::Time?
+      return unless text.size == 19 || (text.size == 23 && text[19] == '.'.ord)
+      return unless TIME_SEPARATORS.all? { |(index, char)| text[index] == char.ord }
+      year = digits(text, 0, 4) || return
+      month = digits(text, 5, 2) || return
+      day = digits(text, 8, 2) || return
+      hour = digits(text, 11, 2) || return
+      minute = digits(text, 14, 2) || return
+      second = digits(text, 17, 2) || return
+      millisecond = text.size == 23 ? (digits(text, 20, 3) || return) : 0
+      return unless year > 0 && 1 <= month <= 12 && 1 <= day <= ::Time.days_in_month(year, month)
+      return unless hour < 24 && minute < 60 && second < 60
+      ::Time.utc(year, month, day, hour, minute, second, nanosecond: millisecond * 1_000_000)
+    end
+
+    private def digits(text : Bytes, start : Int32, count : Int32) : Int32?
+      value = 0
+      count.times do |offset|
+        digit = text[start + offset].to_i32 - '0'.ord
+        return unless 0 <= digit <= 9
+        value = value * 10 + digit
+      end
+      value
+    end
+
     # Read one value of `field` as the type the caller asked for.
     def read_value(rs : ::DB::ResultSet, type : T.class, field : Schema::Field) : T forall T
       {% begin %}
@@ -189,6 +237,8 @@ module Prostore
                 read_decimal(rs)
               {% elsif base == ::JSON::Any %}
                 read_json(rs)
+              {% elsif base == ::Time %}
+                read_time(rs, ::Time?)
               {% elsif base < ::Enum %}
                 read_enum(rs, {{ base }}, field)
               {% elsif base < ::Array %}
