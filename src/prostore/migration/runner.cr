@@ -252,7 +252,15 @@ module Prostore
                                      schema_rows : Array(Drift::SchemaTable::Row)) : Array(Diff::Operation::Any)
         Diff::Validator.validate(@models, schema_rows)
         drift_report = Drift::Detector.detect(@conn.adapter, executor, schema_rows)
-        drift_report.ops + Diff::Engine.diff(@models, schema_rows)
+        changes = Diff::Engine.diff(@models, schema_rows)
+
+        # Do not restore a foreign key that the model removes. It may have been
+        # dropped because the rows violate it.
+        removed = changes.select(Diff::Operation::DropForeignKey).map { |op| {op.table_name, op.tag} }
+        repairs = drift_report.ops.reject do |op|
+          op.is_a?(Diff::Operation::AddForeignKey) && removed.includes?({op.table_name, op.foreign_key.tag})
+        end
+        repairs + changes
       end
 
       # ---- execution -------------------------------------------------------

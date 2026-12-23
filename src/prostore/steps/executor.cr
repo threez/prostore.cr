@@ -645,7 +645,7 @@ module Prostore
       private def drop_foreign_key_postgres(adapter, executor, step : Kind::DropForeignKey) : Nil
         executor.exec(
           "ALTER TABLE #{adapter.quote_ident(step.table_name)} " \
-          "DROP CONSTRAINT #{adapter.quote_ident(step.constraint_name)}"
+          "DROP CONSTRAINT IF EXISTS #{adapter.quote_ident(step.constraint_name)}"
         )
       end
 

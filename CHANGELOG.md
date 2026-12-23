@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Bulk writes: `update_all` and `delete_all` on queries, `Model.insert_all` and `Model.upsert_all` (ADR-0021).
+- `pluck`, `sum`, `avg`, `min` and `max` on queries, for example `User.all.pluck(:email, as: String)`.
+
+### Changed
+
+- Drift detection checks foreign keys. A dropped or renamed one is created again, which fails if rows violate it. A
+  changed one raises `DriftError`. Such changes were ignored before, so the first migration after upgrading may find
+  earlier ones.
 
 ## [0.7.0] - 2026-12-23
 
