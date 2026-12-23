@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- PostgreSQL: schemas other than `public` and mixed-case table names work.
+- PostgreSQL: composite foreign keys are introspected correctly, and a foreign key is created even if another table has
+  one with the same name.
+- PostgreSQL: members can be added to enum columns that were renamed by an older version.
+- `prostore backup` uses `.pgpass` if the URL has no password, and passes `sslmode` and the other TLS options to `pg_dump`.
 - `UUID` primary keys work with `find`, `save` and `destroy`. `Int32` auto-increment keys work, and on PostgreSQL the key
   no longer has to be named `id`.
 - `where` and the `Q` helpers accept enum, `UUID`, `BigDecimal` and `JSON::Any` values.
@@ -47,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state of the migration.
 - Crystal-lambda backfills work on tables with `Bool` and other converted fields and can return enums, `UUID` and
   `BigDecimal`. A lambda that returns nil raises instead of looping forever.
-- Renaming an enum column on PostgreSQL also renames its `CHECK` constraint, so that members can be added later.
+- Renaming an enum column on PostgreSQL also renames its `CHECK` constraint.
 - SQLite table rebuilds keep the `AUTOINCREMENT` counter, so ids of deleted rows are not reused.
 - `where(field: enum_value)` (also arrays and ranges of enum values) compiles and converts the value to
   the column's storage form, like `save` does: the wire name for `enum_string` columns, the integer for
