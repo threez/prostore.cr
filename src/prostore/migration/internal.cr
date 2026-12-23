@@ -22,7 +22,7 @@ module Prostore
     module Internal
       extend self
 
-      CURRENT_SCHEMA_VERSION = 4
+      CURRENT_SCHEMA_VERSION = 5
 
       alias Step = Proc(Prostore::Adapter::Base, Prostore::Adapter::Base::Executor, Nil)
 
@@ -36,6 +36,9 @@ module Prostore
           end,
           4 => ->(adapter : Prostore::Adapter::Base, executor : Prostore::Adapter::Base::Executor) do
             add_missing_columns(adapter, executor, V4_COLUMNS)
+          end,
+          5 => ->(adapter : Prostore::Adapter::Base, executor : Prostore::Adapter::Base::Executor) do
+            add_missing_columns(adapter, executor, V5_COLUMNS)
           end,
         } of Int32 => Step
       end
@@ -64,12 +67,24 @@ module Prostore
         end
       end
 
+      # Whether all bookkeeping tables exist in their current form, so that
+      # neither `run` nor `Bookkeeping.ensure_tables` has anything to do.
+      def current?(adapter : Prostore::Adapter::Base,
+                   executor : Prostore::Adapter::Base::Executor) : Bool
+        names = adapter.introspect_table_names(executor)
+        tables = {Bookkeeping::META_TABLE, Bookkeeping::MIGRATION_TABLE,
+                  Bookkeeping::MIGRATION_STEP_TABLE, Bookkeeping::SCHEMA_TABLE}
+        return false unless tables.all? { |name| names.includes?(name) }
+        version = read_version(adapter, executor)
+        !version.nil? && version >= CURRENT_SCHEMA_VERSION
+      end
+
       # Returns the version the database is currently at. If `prostore_meta`
       # holds an explicit `schema_version`, that is authoritative. Otherwise
       # the layout of `prostore_schema` tells us where we stand: a `definition`
       # column means v1; absence of `enum_members` means v2 (the typed-columns
       # split has run but enum support hasn't); absence of `index_kind` means v3;
-      # all present (or table absent
+      # absence of `not_null_pending` means v4; all present (or table absent
       # entirely) means we are at the current version.
       def detect_current_version(adapter : Prostore::Adapter::Base,
                                  executor : Prostore::Adapter::Base::Executor) : Int32
@@ -78,7 +93,8 @@ module Prostore
 
         return 1 if legacy_schema_table?(adapter, executor)
         return 2 if pre_v3_schema_table?(adapter, executor)
-        return 3 if pre_v4_schema_table?(adapter, executor)
+        return 3 if schema_table_without?(adapter, executor, "index_kind")
+        return 4 if schema_table_without?(adapter, executor, "not_null_pending")
         CURRENT_SCHEMA_VERSION
       end
 
@@ -121,11 +137,10 @@ module Prostore
         names.includes?("portable_type") && !names.includes?("enum_members")
       end
 
-      # True for the v3 shape, which has no columns for index kinds.
-      private def pre_v4_schema_table?(adapter, executor) : Bool
+      private def schema_table_without?(adapter, executor, column : String) : Bool
         return false unless adapter.introspect_table_names(executor).includes?(Bookkeeping::SCHEMA_TABLE)
         live = adapter.introspect_table(Bookkeeping::SCHEMA_TABLE, executor)
-        live.columns.none? { |col| col.name == "index_kind" }
+        live.columns.none? { |col| col.name == column }
       end
 
       private def refuse_if_in_flight!(adapter, executor) : Nil
@@ -345,6 +360,14 @@ module Prostore
         {"index_kind", "TEXT"},
         {"index_language", "TEXT"},
         {"index_path", "TEXT"},
+      ]
+
+      # ---- v5 step ----------------------------------------------------------
+      # Marks a column that was added as nullable and still has to become
+      # NOT NULL. NULL means no.
+
+      private V5_COLUMNS = [
+        {"not_null_pending", "INTEGER"},
       ]
 
       private def add_enum_columns(adapter, executor) : Nil

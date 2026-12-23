@@ -332,52 +332,43 @@ module Prostore
             end
           {% end %}
 
-          # Load an instance from a column-name → value map (for backfill /
-          # query results). Values mismatched against the field's type
-          # surface as cast errors at access time.
-          def self.__prostore_load(values : Hash(String, ::DB::Any)) : self
-            instance = self.allocate
-            {% for f in @type.constant("FIELDS") %}
-              if v = values[{{ f[:name].id.stringify }}]?
-                # Coerce common DB::Any → field type.
-                instance.{{ f[:name].id }} = v.as({{ f[:ruby_type] }})
-              end
-            {% end %}
-            instance.__prostore_mark_persisted!
-            instance
-          end
-
           # Run an eager Crystal-lambda backfill for the given column tag.
           # Iterates rows where the column IS NULL, calls the lambda, writes
           # the result back. The step executor delegates here when it sees a
           # BackfillCrystalLambda step for this model.
+          #
+          # `columns` maps the live column names to field names.
           def self.__prostore_run_backfill(adapter : ::Prostore::Adapter::Base,
                                           executor : ::Prostore::Adapter::Base::Executor,
                                           tag : ::Int32,
-                                          live_names : ::Hash(::String, ::String) = {} of ::String => ::String) : ::Nil
-            schema = prostore_schema
-            column_names = schema.fields.map(&.name)
-            pk_column = (schema.primary_key.try(&.name)) || raise ::Prostore::MigrationError.new(
-              "Crystal-lambda backfill on #{self.name} requires a primary key field"
-            )
-
+                                          columns : ::Hash(::String, ::String)) : ::Nil
+            {% backfill_pk = @type.constant("FIELDS").find { |field| field[:primary] } %}
+            {% unless backfill_pk %}
+              raise ::Prostore::MigrationError.new(
+                "Crystal-lambda backfill on #{self.name} requires a primary key field"
+              )
+            {% else %}
             case tag
             {% for f in @type.constant("FIELDS") %}
               {% if f[:backfill_lambda] %}
             when {{ f[:tag] }}
               ::Prostore::Records.run_lambda_backfill(
                 adapter, executor, prostore_table_name,
-                {{ f[:name].id.stringify }},
-                column_names, pk_column,
-                ->(values : ::Hash(::String, ::DB::Any)) {
-                  row = self.__prostore_load(values)
-                  {% if f[:backfill_lambda].is_a?(ProcLiteral) && f[:backfill_lambda].args.size == 0 %}
-                    ({{ f[:backfill_lambda] }}).call.as(::DB::Any)
-                  {% else %}
-                    ({{ f[:backfill_lambda] }}).call(row).as(::DB::Any)
-                  {% end %}
+                {{ f[:name].id.stringify }}, columns, {{ backfill_pk[:name].id.stringify }},
+                ->(rs : ::DB::ResultSet, names : ::Array(::String)) {
+                  row = self.__prostore_load_partial(rs, names)
+                  -> {
+                    {% if f[:backfill_lambda].is_a?(ProcLiteral) && f[:backfill_lambda].args.size == 0 %}
+                      value = ({{ f[:backfill_lambda] }}).call
+                    {% else %}
+                      value = ({{ f[:backfill_lambda] }}).call(row)
+                    {% end %}
+                    {
+                      ::Prostore::Records.coerce_for_write(row.{{ backfill_pk[:name].id }}, {{ backfill_pk[:portable_type] }}),
+                      ::Prostore::Records.coerce_backfill(value, {{ f[:portable_type] }}, {{ f[:enum_naming] || :as_declared }}),
+                    }
+                  }
                 },
-                live_names: live_names,
               )
               {% end %}
             {% end %}
@@ -386,6 +377,7 @@ module Prostore
                 "No Crystal-lambda backfill registered on #{self.name} for field tag #{tag}"
               )
             end
+            {% end %}
           end
 
           # Materialize an instance from a `DB::ResultSet` whose columns are

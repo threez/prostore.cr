@@ -195,45 +195,47 @@ module Prostore
     # `WHERE col IS NULL` filter is the correctness invariant from
     # ADR-0009 invariant 3 — re-running the loop is a no-op for already-
     # populated rows, which makes the operation idempotent under retry.
+    #
+    # `columns` maps live column names to field names: fields renamed in this
+    # migration still have their old column name here, because renames run
+    # after adds. `load` reads a row and returns a proc that calls the user's
+    # lambda and returns {primary key, new value}. The lambda runs only after
+    # the whole chunk was read, so it can query the database itself.
     def run_lambda_backfill(adapter : Adapter::Base,
                             executor : Adapter::Base::Executor,
                             table : String,
                             column : String,
-                            column_names : Array(String),
+                            columns : Hash(String, String),
                             pk_column : String,
-                            lambda : Hash(String, DB::Any) -> DB::Any,
-                            chunk_size : Int32 = DEFAULT_CHUNK_SIZE,
-                            live_names : Hash(String, String) = {} of String => String) : Nil
+                            load : DB::ResultSet, Array(String) -> (-> {DB::Any, DB::Any}),
+                            chunk_size : Int32 = DEFAULT_CHUNK_SIZE) : Nil
       column_quoted = adapter.quote_ident(column)
       table_quoted = adapter.quote_ident(table)
-      # Fields renamed in this migration still have their old column name here:
-      # renames run after adds. `live_names` maps the live name to the field name.
-      pk_quoted = adapter.quote_ident(live_names.key_for?(pk_column) || pk_column)
+      pk_quoted = adapter.quote_ident(columns.key_for?(pk_column) || pk_column)
+      select_list = columns.keys.map { |name| adapter.quote_ident(name) }.join(", ")
+      field_names = columns.values
 
       loop do
-        batch = [] of Hash(String, DB::Any)
+        batch = [] of -> {DB::Any, DB::Any}
         executor.query_each(
-          "SELECT * FROM #{table_quoted} WHERE #{column_quoted} IS NULL " \
+          "SELECT #{select_list} FROM #{table_quoted} WHERE #{column_quoted} IS NULL " \
           "LIMIT #{adapter.placeholder(1)}",
           chunk_size
         ) do |rs|
-          row = {} of String => DB::Any
-          # Match by name: the live column order is not the declaration order.
-          rs.column_names.each do |live_name|
-            value = rs.read
-            name = live_names.empty? ? live_name : live_names[live_name]?
-            row[name] = value.as(DB::Any) if name && column_names.includes?(name)
-          end
-          batch << row
+          batch << load.call(rs, field_names)
         end
 
         break if batch.empty?
 
-        batch.each do |row|
-          new_value = lambda.call(row)
-          pk_value = row[pk_column]? || raise Prostore::MigrationError.new(
-            "Crystal-lambda backfill on #{table}: primary-key column '#{pk_column}' missing from row."
-          )
+        batch.each do |compute|
+          pk_value, new_value = compute.call
+          if new_value.nil?
+            # The row would stay NULL and be selected again forever.
+            raise Prostore::MigrationError.new(
+              "Crystal-lambda backfill of #{table}.#{column} returned nil for the row with " \
+              "#{pk_column} = #{pk_value}. It must return a value for every row."
+            )
+          end
           executor.exec(
             "UPDATE #{table_quoted} SET #{column_quoted} = #{adapter.placeholder(1)} " \
             "WHERE #{pk_quoted} = #{adapter.placeholder(2)}",
@@ -241,6 +243,15 @@ module Prostore
           )
         end
       end
+    end
+
+    # The stored form of a backfill lambda's result.
+    def coerce_backfill(value : ::Enum, portable_type : String, naming : Symbol) : ::DB::Any
+      coerce_for_write(value, portable_type, naming)
+    end
+
+    def coerce_backfill(value, portable_type : String, naming : Symbol) : ::DB::Any
+      coerce_for_write(value, portable_type)
     end
   end
 end

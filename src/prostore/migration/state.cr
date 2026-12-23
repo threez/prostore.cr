@@ -50,6 +50,9 @@ module Prostore
 
       # ---- migration row ---------------------------------------------------
 
+      # The three `mark_migration_*` methods for a runner change nothing unless
+      # it still holds the lease: another runner or an abort may have taken over.
+
       def find_in_progress(adapter, executor : Adapter::Base::Executor) : MigrationRow?
         rows = [] of MigrationRow
         executor.query_each(
@@ -64,6 +67,13 @@ module Prostore
         rows.first?
       end
 
+      def unfinished?(adapter, executor : Adapter::Base::Executor, id : Int64) : Bool
+        status = executor.scalar(
+          "SELECT status FROM #{adapter.quote_ident(Bookkeeping::MIGRATION_TABLE)} " \
+          "WHERE id = #{adapter.placeholder(1)}", id).as(String)
+        {MIGRATION_PENDING, MIGRATION_RUNNING, MIGRATION_FAILED}.includes?(status)
+      end
+
       def insert_migration(adapter, executor : Adapter::Base::Executor,
                            source_hash : String, target_hash : String) : Int64
         adapter.insert_returning_id(
@@ -75,42 +85,46 @@ module Prostore
         )
       end
 
-      def mark_migration_running(adapter, executor : Adapter::Base::Executor, id : Int64) : Nil
+      def mark_migration_running(adapter, executor : Adapter::Base::Executor, id : Int64, runner_id : String) : Nil
         executor.exec(
           "UPDATE #{adapter.quote_ident(Bookkeeping::MIGRATION_TABLE)} " \
-          "SET status = #{adapter.placeholder(1)} WHERE id = #{adapter.placeholder(2)}",
-          MIGRATION_RUNNING, id
+          "SET status = #{adapter.placeholder(1)} WHERE id = #{adapter.placeholder(2)} " \
+          "AND claimed_by = #{adapter.placeholder(3)}",
+          MIGRATION_RUNNING, id, runner_id
         )
       end
 
-      def mark_migration_complete(adapter, executor : Adapter::Base::Executor, id : Int64) : Nil
+      def mark_migration_complete(adapter, executor : Adapter::Base::Executor, id : Int64, runner_id : String) : Nil
         executor.exec(
           "UPDATE #{adapter.quote_ident(Bookkeeping::MIGRATION_TABLE)} " \
           "SET status = #{adapter.placeholder(1)}, completed_at = #{adapter.placeholder(2)}, " \
           "claimed_by = NULL, claimed_until = NULL " \
-          "WHERE id = #{adapter.placeholder(3)}",
-          MIGRATION_COMPLETE, Time.utc.to_rfc3339, id
+          "WHERE id = #{adapter.placeholder(3)} AND claimed_by = #{adapter.placeholder(4)}",
+          MIGRATION_COMPLETE, Time.utc.to_rfc3339, id, runner_id
         )
       end
 
       def mark_migration_failed(adapter, executor : Adapter::Base::Executor,
-                                id : Int64, error : String) : Nil
+                                id : Int64, runner_id : String, error : String) : Nil
         executor.exec(
           "UPDATE #{adapter.quote_ident(Bookkeeping::MIGRATION_TABLE)} " \
           "SET status = #{adapter.placeholder(1)}, error = #{adapter.placeholder(2)}, " \
           "claimed_by = NULL, claimed_until = NULL " \
-          "WHERE id = #{adapter.placeholder(3)}",
-          MIGRATION_FAILED, error, id
+          "WHERE id = #{adapter.placeholder(3)} AND claimed_by = #{adapter.placeholder(4)}",
+          MIGRATION_FAILED, error, id, runner_id
         )
       end
 
-      def mark_migration_aborted(adapter, executor : Adapter::Base::Executor, id : Int64) : Nil
-        executor.exec(
+      # Returns false if there is no unfinished migration with this id.
+      def mark_migration_aborted(adapter, executor : Adapter::Base::Executor, id : Int64) : Bool
+        result = executor.exec(
           "UPDATE #{adapter.quote_ident(Bookkeeping::MIGRATION_TABLE)} " \
           "SET status = #{adapter.placeholder(1)}, claimed_by = NULL, claimed_until = NULL " \
-          "WHERE id = #{adapter.placeholder(2)}",
-          MIGRATION_ABORTED, id
+          "WHERE id = #{adapter.placeholder(2)} AND status IN " \
+          "(#{adapter.placeholder(3)}, #{adapter.placeholder(4)}, #{adapter.placeholder(5)})",
+          MIGRATION_ABORTED, id, MIGRATION_PENDING, MIGRATION_RUNNING, MIGRATION_FAILED
         )
+        result.rows_affected > 0
       end
 
       # ---- step rows --------------------------------------------------------

@@ -20,27 +20,41 @@ module Prostore
     module Executor
       extend self
 
+      # The block runs after the step, in the same transaction if it has one. The
+      # runner marks the step complete there, so that a crash cannot leave an
+      # applied step marked as unfinished.
       def execute(adapter : Prostore::Adapter::Base,
                   conn : DB::Connection,
                   step : Kind::Any,
                   pk_lookup : Hash(String, Array(String)) = {} of String => Array(String),
-                  model_lookup : Hash(String, Prostore::Model.class) = {} of String => Prostore::Model.class) : Nil
+                  model_lookup : Hash(String, Prostore::Model.class) = {} of String => Prostore::Model.class,
+                  & : DB::Connection ->) : Nil
         if !step.is_a?(Kind::CreateTable) && sqlite_rebuild?(step, adapter)
           execute_sqlite_rebuild(conn, step.table_name) do |executor|
             run(adapter, executor, step, pk_lookup, model_lookup)
+            yield executor
           end
         elsif Steps.requires_transaction?(step, adapter)
-          conn.transaction { |tx| run(adapter, tx.connection, step, pk_lookup, model_lookup) }
+          conn.transaction do |tx|
+            run(adapter, tx.connection, step, pk_lookup, model_lookup)
+            yield tx.connection
+          end
         else
           run(adapter, conn, step, pk_lookup, model_lookup)
+          yield conn
         end
+      end
+
+      def execute(adapter : Prostore::Adapter::Base, conn : DB::Connection, step : Kind::Any) : Nil
+        execute(adapter, conn, step) { }
       end
 
       # Steps that SQLite can only perform by rebuilding the table.
       private def sqlite_rebuild?(step : Kind::Any, adapter : Prostore::Adapter::Base) : Bool
         return false unless adapter.is_a?(Prostore::Adapter::SQLite::Adapter)
         case step
-        when Kind::ApplyNotNull, Kind::AddForeignKey, Kind::DropForeignKey, Kind::AlterEnumMembers
+        when Kind::ApplyNotNull, Kind::AddForeignKey, Kind::DropForeignKey, Kind::AlterEnumMembers,
+             Kind::AlterDefault
           true
         else
           false
@@ -123,6 +137,8 @@ module Prostore
           run_reset_sequence(adapter, executor, step)
         when Kind::AlterEnumMembers
           run_alter_enum_members(adapter, executor, step)
+        when Kind::AlterDefault
+          run_alter_default(adapter, executor, step)
         end
       end
 
@@ -231,6 +247,39 @@ module Prostore
           "kind = #{adapter.placeholder(3)} AND tag = #{adapter.placeholder(4)}",
           step.to_name, step.table_name, Drift::SchemaTable::KIND_COLUMN, step.tag,
         )
+        rename_in_foreign_keys(adapter, executor, step)
+        rename_enum_check(adapter, executor, step) if adapter.is_a?(Prostore::Adapter::Postgres::Adapter)
+      end
+
+      # Foreign keys follow a renamed column in the database; do the same in
+      # `prostore_schema`.
+      private def rename_in_foreign_keys(adapter, executor, step : Kind::RenameColumn) : Nil
+        rename = ->(names : Array(String)) { names.map { |name| name == step.from_name ? step.to_name : name } }
+        Drift::SchemaTable.all(adapter, executor).each do |row|
+          next unless row.kind == Drift::SchemaTable::KIND_FOREIGN_KEY
+          columns = row.fk_columns
+          references = row.fk_references_columns
+          columns = columns.try { |names| rename.call(names) } if row.table_name == step.table_name
+          references = references.try { |names| rename.call(names) } if row.fk_references_table == step.table_name
+          next if columns == row.fk_columns && references == row.fk_references_columns
+          Drift::SchemaTable.upsert(adapter, executor, row.copy_with(fk_columns: columns, fk_references_columns: references))
+        end
+      end
+
+      # AlterEnumMembers finds the CHECK by a name that contains the column name.
+      private def rename_enum_check(adapter, executor, step : Kind::RenameColumn) : Nil
+        row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_COLUMN, step.tag)
+        field = enum_field_from(row)
+        return if field.nil?
+        old_name = field.copy_with(name: step.from_name).enum_check_constraint_name(step.table_name)
+        new_name = field.enum_check_constraint_name(step.table_name)
+        exists = executor.scalar(
+          "SELECT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid " \
+          "WHERE c.conname = $1 AND t.relname = $2)", old_name, step.table_name).as(Bool)
+        return unless exists
+        executor.exec(
+          "ALTER TABLE #{adapter.quote_ident(step.table_name)} " \
+          "RENAME CONSTRAINT #{adapter.quote_ident(old_name)} TO #{adapter.quote_ident(new_name)}")
       end
 
       private def run_add_index(adapter, executor, step : Kind::AddIndex) : Nil
@@ -334,9 +383,11 @@ module Prostore
                   end
         executor.exec("ALTER TABLE #{adapter.quote_ident(step.table_name)} ADD COLUMN #{col_def}")
 
-        # Bookkeeping reflects the FINAL field shape; the transient nullable
-        # state during backfill is not the target — ApplyNotNull reaches it.
-        Drift::SchemaTable.upsert_field(adapter, executor, step.table_name, step.field)
+        # Record the column as it is now. If the migration is aborted before
+        # ApplyNotNull, the next one sees that the column is unfinished.
+        Drift::SchemaTable.upsert_field(adapter, executor, step.table_name, stripped)
+        row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_COLUMN, step.field.tag)
+        Drift::SchemaTable.upsert(adapter, executor, row.copy_with(not_null_pending: true))
       end
 
       private def run_backfill_sql_expr(adapter, executor, step : Kind::BackfillSqlExpr) : Nil
@@ -364,6 +415,8 @@ module Prostore
         live_names = {} of String => String
         Drift::SchemaTable.for_table(adapter, executor, step.table_name).each do |row|
           next unless row.kind == Drift::SchemaTable::KIND_COLUMN
+          # Still NULL in some or all rows, which a non-null field cannot load.
+          next if row.not_null_pending
           if name = fields_by_tag[row.tag]?
             live_names[row.current_name] = name
           end
@@ -380,6 +433,16 @@ module Prostore
         else
           raise Prostore::MigrationError.new("ApplyNotNull not implemented for adapter #{adapter.class}")
         end
+
+        row = Drift::SchemaTable.for_table(adapter, executor, step.table_name).find do |managed|
+          managed.kind == Drift::SchemaTable::KIND_COLUMN && managed.current_name == step.column_name
+        end
+        return if row.nil?
+        Drift::SchemaTable.upsert(adapter, executor, row.copy_with(
+          nullable: false, not_null_pending: nil,
+          has_default: row.has_default || !step.default_sql.nil?,
+          default_sql: step.default_sql,
+        ))
       end
 
       private def apply_not_null_postgres(adapter, executor, step : Kind::ApplyNotNull) : Nil
@@ -406,6 +469,7 @@ module Prostore
       # except for the given changes:
       #   - `not_null`:     tighten this column and set its default
       #   - `enum_field`:   use this field's members for its CHECK
+      #   - `default_field`: use this field's default
       #   - `drop_fk_tag`:  leave out this managed foreign key
       #   - `new_fk_clause`: add this foreign key
       #
@@ -415,6 +479,7 @@ module Prostore
                                        table : String,
                                        not_null : Kind::ApplyNotNull? = nil,
                                        enum_field : Schema::Field? = nil,
+                                       default_field : Schema::Field? = nil,
                                        drop_fk_tag : Int32? = nil,
                                        new_fk_clause : String? = nil) : Nil
         live_table = adapter.introspect_table(table, executor)
@@ -430,12 +495,17 @@ module Prostore
                   end
           check = field.try { |enum_column| Prostore::Adapter::SQLite::DDL.render_enum_check(enum_column, table) }
           tighten = not_null if not_null && not_null.column_name == col.name
-          render_live_column(adapter, col, check, tighten)
+          default = if default_field && default_field.name == col.name
+                      default_field.default_sql
+                    else
+                      tighten.try(&.default_sql) || col.default_text
+                    end
+          render_live_column(adapter, col, check, !tighten.nil?, default)
         end
 
         fk_clauses = [] of String
         live_table.foreign_keys.each do |live_fk|
-          row = managed_fks.find { |managed| managed.fk_columns == live_fk.columns }
+          row = take_managed_fk(managed_fks, live_fk)
           next if row && row.tag == drop_fk_tag
           fk_clauses << render_live_fk_clause(adapter, live_fk, row.try(&.current_name))
         end
@@ -449,6 +519,19 @@ module Prostore
           adapter, executor, table, col_defs, fk_clauses, mapping,
           Prostore::Adapter::SQLite::Rebuild.capture_index_statements(executor, table),
         )
+      end
+
+      # The managed row of a live foreign key, removed from `rows`: two foreign
+      # keys on the same columns are matched to one row each.
+      private def take_managed_fk(rows : Array(Drift::SchemaTable::Row),
+                                  live_fk : Adapter::LiveForeignKey) : Drift::SchemaTable::Row?
+        same_columns = rows.select { |row| row.fk_columns == live_fk.columns }
+        match = same_columns.find do |row|
+          row.fk_references_table == live_fk.references_table &&
+            row.fk_on_delete == live_fk.on_delete.to_s && row.fk_on_update == live_fk.on_update.to_s
+        end || same_columns.first?
+        rows.delete(match) if match
+        match
       end
 
       # The parts of an enum field that its CHECK depends on; nil for others.
@@ -475,7 +558,7 @@ module Prostore
       end
 
       private def render_live_column(adapter, col : Adapter::LiveColumn, check : String?,
-                                     not_null : Kind::ApplyNotNull?) : String
+                                     not_null : Bool, default : String?) : String
         parts = [adapter.quote_ident(col.name), col.type_text] of String
 
         if col.primary && col.auto_increment
@@ -484,7 +567,7 @@ module Prostore
           parts << "PRIMARY KEY"
         end
         parts << "NOT NULL" if not_null || !col.nullable
-        if default = not_null.try(&.default_sql) || col.default_text
+        if default
           parts << "DEFAULT #{render_live_default(default)}"
         end
         parts << check if check
@@ -623,6 +706,28 @@ module Prostore
           raise Prostore::MigrationError.new("Bookkeeping row missing for #{table}/#{kind}/tag=#{tag}")
       end
 
+      # ---- AlterDefault -------------------------------------------------------
+
+      private def run_alter_default(adapter, executor, step : Kind::AlterDefault) : Nil
+        field = step.field
+        case adapter
+        when Prostore::Adapter::SQLite::Adapter
+          rebuild_sqlite_table(adapter, executor, step.table_name, default_field: field)
+        when Prostore::Adapter::Postgres::Adapter
+          default = field.default_sql
+          executor.exec(
+            "ALTER TABLE #{adapter.quote_ident(step.table_name)} " \
+            "ALTER COLUMN #{adapter.quote_ident(field.name)} " +
+            (default ? "SET DEFAULT (#{default})" : "DROP DEFAULT")
+          )
+        else
+          raise Prostore::MigrationError.new("AlterDefault not implemented for adapter #{adapter.class}")
+        end
+        row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_COLUMN, field.tag)
+        Drift::SchemaTable.upsert(adapter, executor, row.copy_with(
+          has_default: field.has_default, default_sql: field.default_sql))
+      end
+
       # ---- AlterEnumMembers (ADR-0016) ------------------------------------
       #
       # Swap an enum column's CHECK constraint so the widened member set is
@@ -640,7 +745,9 @@ module Prostore
             "AlterEnumMembers not implemented for adapter #{adapter.class}"
           )
         end
-        Drift::SchemaTable.upsert_field(adapter, executor, step.table_name, step.field)
+        row = single_row(executor, adapter, step.table_name, Drift::SchemaTable::KIND_COLUMN, step.field.tag)
+        Drift::SchemaTable.upsert(adapter, executor, row.copy_with(
+          enum_members: step.field.enum_members, enum_is_flags: step.field.enum_is_flags))
       end
 
       private def alter_enum_members_postgres(adapter, executor, step : Kind::AlterEnumMembers) : Nil

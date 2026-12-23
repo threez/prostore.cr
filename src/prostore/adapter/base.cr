@@ -101,6 +101,21 @@ module Prostore
         false
       end
 
+      # Run the block in a transaction that at most one process at a time can
+      # hold. The runner plans migrations in it.
+      def exclusive_transaction(conn : DB::Connection, & : DB::Connection -> T) : T forall T
+        result = nil
+        conn.transaction do |tx|
+          lock_exclusively(tx.connection)
+          result = yield tx.connection
+        end
+        result.as(T)
+      end
+
+      # Take the lock for `exclusive_transaction`, inside its transaction.
+      protected def lock_exclusively(conn : DB::Connection) : Nil
+      end
+
       # Connection-establishment hook. Adapters override to set per-connection
       # session state (SQLite's `PRAGMA foreign_keys = ON`).
       def session_setup(conn : DB::Connection) : Nil

@@ -25,6 +25,7 @@ module Prostore
           rows = rows_by_table[definition.table_name]? || [] of Drift::SchemaTable::Row
           next if rows.empty? # New table; nothing to compare against.
           validate_table(definition, rows)
+          validate_foreign_key_changes(definition, rows, models, rows_by_table)
         end
       end
 
@@ -55,7 +56,8 @@ module Prostore
           end
 
           stored_nullable = row.nullable
-          if !stored_nullable.nil? && stored_nullable != field.nullable
+          # A pending column is nullable only until its NOT NULL is applied.
+          if !stored_nullable.nil? && stored_nullable != field.nullable && !row.not_null_pending
             raise Prostore::SchemaError.new(
               "Field tag #{tag} on #{definition.table_name}: nullability changed " \
               "(#{stored_nullable ? "T?" : "T"} → #{field.nullable ? "T?" : "T"}) — " \
@@ -159,6 +161,56 @@ module Prostore
             "non-flags distinction changes how integer values are interpreted; " \
             "forbidden in-place (ADR-0016)."
           )
+        end
+      end
+
+      # ADR-0012 rule 3: a changed foreign key needs a new tag.
+      private def validate_foreign_key_changes(definition : Schema::Definition,
+                                               rows : Array(Drift::SchemaTable::Row),
+                                               models : Array(Prostore::Model.class),
+                                               rows_by_table : Hash(String, Array(Drift::SchemaTable::Row))) : Nil
+        existing = rows.select { |row| row.kind == Drift::SchemaTable::KIND_FOREIGN_KEY }
+          .to_h { |row| {row.tag, row} }
+
+        definition.foreign_keys.each do |fk|
+          row = existing[fk.tag]?
+          next unless row
+
+          changed = [] of String
+          stored = renamed_columns(row.fk_columns, definition, rows)
+          changed << "columns" if stored && stored != fk.columns
+          if row.fk_references_table != fk.references_table
+            changed << "references"
+          else
+            target = models.find { |model| model.prostore_table_name == fk.references_table }
+            target_rows = rows_by_table[fk.references_table]?
+            if target && target_rows
+              stored = renamed_columns(row.fk_references_columns, target.prostore_schema, target_rows)
+              changed << "references_fields" if stored && stored != fk.references_columns
+            end
+          end
+          changed << "on_delete" if row.fk_on_delete != fk.on_delete.to_s
+          changed << "on_update" if row.fk_on_update != fk.on_update.to_s
+          next if changed.empty?
+
+          raise Prostore::SchemaError.new(
+            "Foreign key tag #{fk.tag} on #{definition.table_name}: #{changed.join(", ")} changed — " \
+            "definition change requires a new tag (ADR-0012). Add `reserved_foreign_key #{fk.tag}` " \
+            "and declare the foreign key with a new tag."
+          )
+        end
+      end
+
+      # Stored column names as the model names those columns now, so that a
+      # rename is not taken for a different column. Nil if a name is unknown:
+      # older versions did not update foreign keys when a column was renamed.
+      private def renamed_columns(stored : Array(String)?, definition : Schema::Definition,
+                                  rows : Array(Drift::SchemaTable::Row)) : Array(String)?
+        return if stored.nil?
+        stored.map do |name|
+          row = rows.find { |candidate| candidate.kind == Drift::SchemaTable::KIND_COLUMN && candidate.current_name == name }
+          return if row.nil?
+          definition.fields.find { |field| field.tag == row.tag }.try(&.name) || name
         end
       end
 

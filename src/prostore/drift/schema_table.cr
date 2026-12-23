@@ -35,6 +35,8 @@ module Prostore
         has_lazy : Bool? = nil,
         enum_members : Array(Schema::EnumMember)? = nil,
         enum_is_flags : Bool? = nil,
+        # The live column is still nullable, but must become NOT NULL.
+        not_null_pending : Bool? = nil,
         # KIND_INDEX
         index_columns : Array(String)? = nil,
         index_unique : Bool? = nil,
@@ -71,7 +73,7 @@ module Prostore
         table_name kind tag current_name
         portable_type nullable is_primary auto_increment
         has_default default_sql has_backfill backfill_sql has_lazy
-        enum_members enum_is_flags
+        enum_members enum_is_flags not_null_pending
         index_columns index_unique index_where_sql index_kind index_language index_path
         fk_columns fk_references_table fk_references_columns fk_on_delete fk_on_update
       ]
@@ -186,6 +188,7 @@ module Prostore
           has_lazy: read_bool(rs),
           enum_members: read_enum_members(rs),
           enum_is_flags: read_bool(rs),
+          not_null_pending: read_bool(rs),
           index_columns: read_string_array(rs),
           index_unique: read_bool(rs),
           index_where_sql: rs.read(String?),
@@ -243,9 +246,9 @@ module Prostore
         end
       end
 
-      private def upsert(adapter : Prostore::Adapter::Base,
-                         executor : Prostore::Adapter::Base::Executor,
-                         row : Row) : Nil
+      def upsert(adapter : Prostore::Adapter::Base,
+                 executor : Prostore::Adapter::Base::Executor,
+                 row : Row) : Nil
         cols = COLUMNS
         placeholders = (1..cols.size).map { |i| adapter.placeholder(i) }.join(", ")
         assignments = cols[4..].map { |col| "#{col} = excluded.#{col}" }.join(", ")
@@ -278,6 +281,7 @@ module Prostore
           bool_to_db(row.has_lazy),
           encode_enum_members(row.enum_members),
           bool_to_db(row.enum_is_flags),
+          bool_to_db(row.not_null_pending),
           encode_string_array(row.index_columns),
           bool_to_db(row.index_unique),
           row.index_where_sql.as(::DB::Any),

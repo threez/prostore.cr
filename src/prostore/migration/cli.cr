@@ -52,7 +52,9 @@ module Prostore
       # releases its lease. Per ADR-0009, completed steps are not reversed —
       # operators must use the removal lifecycle (ADR-0008) for full revert.
       def abort(conn : Connection, migration_id : Int64, io : IO = STDOUT) : Nil
-        State.mark_migration_aborted(conn.adapter, conn.db, migration_id)
+        unless State.mark_migration_aborted(conn.adapter, conn.db, migration_id)
+          raise Prostore::MigrationError.new("Migration #{migration_id} does not exist or is already finished.")
+        end
         io.puts "Migration #{migration_id} aborted. Completed steps are not reversed."
       end
 

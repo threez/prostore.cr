@@ -898,6 +898,18 @@ field 10, :email_v2, String,
   backfill: SQL.expr("legacy_email")
 ```
 
+#### Reusing a column name
+
+A new field can take the name of a field that is renamed or reserved in the same
+release. The old column is kept as `prostore_old_<tag>` until the new one is
+complete, so its data is not lost if a backfill fails. A backfill cannot read the
+old column by its former name; to copy data, give the new field a different name.
+
+### Change a default
+
+Edit `default:`. Scalar and `SQL.expr` defaults are changed in the database and
+apply to new rows only. SQLite needs a table rebuild for this.
+
 ### Rename an index
 
 Change the `name:` option (or rename the columns — but columns must be reserved
@@ -919,6 +931,13 @@ reserved_index 2    # index tag 2 will be dropped
 
 ```crystal
 reserved_foreign_key 1    # FK tag 1 will be dropped
+```
+
+Changing the columns, target or actions of a foreign key needs a new tag:
+
+```crystal
+reserved_foreign_key 1
+foreign_key 2, [:user_id], references: User, on_delete: :cascade
 ```
 
 ---
@@ -951,24 +970,31 @@ When `migrate` or `setup` runs:
 3. Check for an in-progress migration:
    - If yes: verify target fingerprint matches; resume from the first incomplete step.
    - If no: validate model changes, diff, plan, persist the plan, start.
-4. Claim a time-bounded lease (`claimed_until`; 5-minute default). Another process
-   holding a live lease causes an immediate error.
-5. Execute each step in ordinal order: `mark_running → execute → mark_complete → heartbeat`.
+4. Save the plan and claim a time-bounded lease (`claimed_until`; 5-minute default) in
+   one transaction. Another process holding a live lease causes an immediate error.
+5. Execute each step in ordinal order: `mark_running → execute + mark_complete`.
 6. Mark migration complete and release the lease.
 
 ### Resuming crashed migrations
 
 Steps are persisted before any DDL runs (plan-at-start). If the process crashes
 mid-migration, the next boot finds the in-progress migration and continues from
-the first non-complete step. Each step is independently transactional and
-idempotent.
+the first non-complete step. A step and its completion are saved in one
+transaction. The exception is a PostgreSQL index build, which is safe to repeat.
+
+`prostore migrate abort <id>` gives up an unfinished migration without reversing its
+completed steps. The next run plans what is still missing.
 
 ### Concurrent safety
 
 The lease mechanism (a time-bounded row lock in `prostore_migration`) ensures
 only one runner executes at a time. A background heartbeat fiber renews the
-lease every 30 seconds. If the runner crashes without releasing the lease, the
+lease every minute. If the runner crashes without releasing the lease, the
 next runner can steal it after the TTL expires.
+
+Planning itself is guarded by a short lock (`BEGIN IMMEDIATE` on SQLite, an advisory
+lock on PostgreSQL), so processes that boot together create only one migration. On
+SQLite, set `busy_timeout` so that they wait instead of failing.
 
 A version-skew check prevents a new deployment from attaching to a migration
 started by an old schema version: if the target fingerprints differ, the new

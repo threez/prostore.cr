@@ -94,6 +94,7 @@ module Prostore
             has_lazy               INTEGER,
             enum_members           TEXT,
             enum_is_flags          INTEGER,
+            not_null_pending       INTEGER,
 
             index_columns          TEXT,
             index_unique           INTEGER,

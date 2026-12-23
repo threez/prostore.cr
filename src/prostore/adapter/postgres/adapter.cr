@@ -75,6 +75,14 @@ module Prostore
           "(#{DDL.json_value(column, path)}) = #{next_placeholder.call}::jsonb"
         end
 
+        # Any constant works; all prostore processes must use the same one.
+        MIGRATION_LOCK_KEY = 7_021_776_511_i64
+
+        # Released when the transaction ends.
+        protected def lock_exclusively(conn : DB::Connection) : Nil
+          conn.exec("SELECT pg_advisory_xact_lock(#{MIGRATION_LOCK_KEY})")
+        end
+
         def column_type(portable : String) : String
           Postgres.column_type(portable)
         end
