@@ -48,7 +48,7 @@ for *why*; this README covers *how*.
 # shard.yml
 dependencies:
   prostore:
-    github: threez/prostore
+    github: threez/prostore.cr
 ```
 
 ```sh
