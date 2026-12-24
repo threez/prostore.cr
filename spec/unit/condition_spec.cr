@@ -41,4 +41,19 @@ describe Prostore::Schema::Condition do
     same?("a = 1", "b = 1").should be_false
     same?("a = 1", nil).should be_false
   end
+
+  it "recognizes the condition of a live index" do
+    equivalent = ->(one : String, other : String) { Prostore::Schema::Condition.equivalent?(one, other) }
+    equivalent.call("a > 0 AND b IS NULL", %(((A>0) and "b" is null))).should be_false
+    equivalent.call("a > 0 AND b IS NULL", %((("A">0 /* x */ and b is null)))).should be_true
+    equivalent.call("(a > 0) OR (b > 0)", "a > 0 OR b > 0").should be_false
+    equivalent.call("a = 'X'", "a = 'x'").should be_false
+    equivalent.call("a = 'x y'", "a = 'xy'").should be_false
+    equivalent.call("a > 1", "a > 10").should be_false
+
+    columns = ["a", "b"]
+    Prostore::Schema::Condition.equivalent?("old > 0", "a > 0", columns).should be_true
+    Prostore::Schema::Condition.equivalent?("old > 0", "a > 1", columns).should be_false
+    Prostore::Schema::Condition.equivalent?("b > 0", "a > 0", columns).should be_false
+  end
 end

@@ -1080,8 +1080,10 @@ an index, etc.), the next `migrate` call detects the drift:
 - Managed column dropped externally — **Error**: data was lost; restore or reserve the tag
 - Managed column type/nullability changed externally — **Error**: in-place changes are forbidden (ADR-0003)
 - Managed index dropped — auto-fix: recreate
-- Managed index renamed externally — auto-fix: rename back
-- Managed index UNIQUE flag changed — **Error**: definition change requires a new tag
+- Managed index renamed externally — auto-fix: rename back. Search and JSON indexes, and on PostgreSQL
+  some with a `where:` condition, are created again instead; drop the renamed one yourself
+- Managed index changed externally (columns, `UNIQUE`, `where:`) — **Error**: drop it in the database and it is
+  created again. On PostgreSQL, a condition that was replaced by another one is not noticed
 - Managed foreign key dropped or renamed — auto-fix: recreate. This fails if rows violate it
 - Managed foreign key changed — **Error**: restore or drop it in the database
 - Unmanaged column, index, foreign key, or table — tolerated

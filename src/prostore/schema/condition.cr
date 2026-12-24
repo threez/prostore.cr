@@ -46,6 +46,59 @@ module Prostore
         one == other || normalize(one) == normalize(other)
       end
 
+      # Whether the condition of an index in the database is still the declared
+      # one. Ignores spaces, comments, outer parentheses and the case of words.
+      #
+      # Versions before 0.11 did not update the condition when a column was
+      # renamed. A name in `declared` that is not in `columns` says nothing, so
+      # it counts as equal. Without `columns`, all names have to match.
+      def equivalent?(declared : String?, live : String?, columns : Array(String)? = nil) : Bool
+        return declared == live if declared.nil? || live.nil?
+        known = columns.try(&.map(&.downcase))
+        left = words(declared)
+        right = words(live)
+        left.size == right.size && left.zip(right).all? do |(one, other)|
+          one == other || (one[:column] && !known.nil? && !known.includes?(one[:text]))
+        end
+      end
+
+      private def words(sql : String) : Array({text: String, column: Bool})
+        words = [] of {text: String, column: Bool}
+        position = 0
+        add_symbols = ->(text : String) do
+          text.each_char { |char| words << {text: char.to_s, column: false} unless char.whitespace? }
+        end
+        sql.scan(TOKEN) do |match|
+          add_symbols.call(sql[position...match.begin])
+          position = match.end
+          text = match[0]
+          name = match["name"]?
+          if name && !KEYWORDS.includes?(name.downcase)
+            words << {text: unquote(name).downcase, column: true}
+          elsif !text.starts_with?("--") && !text.starts_with?("/*")
+            literal = text.includes?('\'') || text.includes?('"') || text.starts_with?('$')
+            words << {text: literal ? text : text.downcase, column: false}
+          end
+        end
+        add_symbols.call(sql[position..])
+        while enclosed?(words)
+          words = words[1..-2]
+        end
+        words
+      end
+
+      # Whether the first parenthesis is closed by the last one.
+      private def enclosed?(words : Array({text: String, column: Bool})) : Bool
+        return false unless words.size > 2 && words.first[:text] == "("
+        depth = 0
+        closing = words.index do |word|
+          depth += 1 if word[:text] == "("
+          depth -= 1 if word[:text] == ")"
+          depth == 0
+        end
+        closing == words.size - 1
+      end
+
       private def normalize(sql : String) : String
         replace_columns(sql) { |_, name| quote(name.downcase) }
       end

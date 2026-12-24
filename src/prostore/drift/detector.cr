@@ -14,6 +14,7 @@ module Prostore
     #   - Managed column dropped externally       → ERROR (data lost)
     #   - Managed column type/nullability altered → ERROR (ADR-0003)
     #   - Managed index dropped or renamed        → auto-fix (recreate / rename back)
+    #   - Managed index altered                   → ERROR (ADR-0005)
     #   - Managed foreign key dropped or renamed  → auto-fix (recreate)
     #   - Managed foreign key altered             → ERROR (ADR-0012)
     #   - Unmanaged column / index / table        → tolerate (log)
@@ -51,7 +52,7 @@ module Prostore
 
           live = live_tables[table_name] = adapter.introspect_table(table_name, executor)
           detect_columns(adapter, table_name, rows, live, ops)
-          detect_indexes(table_name, rows, live, ops)
+          detect_indexes(adapter, table_name, rows, live, ops)
         end
 
         # Last, because foreign keys need the columns and unique indexes that
@@ -122,32 +123,78 @@ module Prostore
 
       # ---- indexes ----------------------------------------------------------
 
-      private def detect_indexes(table : String,
+      private def detect_indexes(adapter : Prostore::Adapter::Base,
+                                 table : String,
                                  rows : Array(SchemaTable::Row),
                                  live : Adapter::LiveTable,
                                  ops : Array(Diff::Operation::Any)) : Nil
         managed = rows.select { |row| row.kind == SchemaTable::KIND_INDEX }
-        remaining = live.indexes.dup
+        columns = rows.select { |row| row.kind == SchemaTable::KIND_COLUMN }.map(&.current_name)
+        # The indexes as they will be once columns are renamed back.
+        renames = ops.select(Diff::Operation::RenameField).select { |op| op.table_name == table }
+          .to_h { |op| {op.from_name, op.to_name} }
+        remaining = live.indexes.map do |index|
+          index.copy_with(columns: index.columns.map { |name| renames[name]? || name },
+            where_sql: index.where_sql.try { |sql| Schema::Condition.rename(sql, renames) })
+        end
 
-        managed.each do |row|
-          live_idx = find_index(row, remaining)
+        missing = managed.reject do |row|
+          index = find_index(row, remaining)
+          next false if index.nil?
+          remaining.delete(index)
+          validate_index(adapter, table, row, index, columns)
+          true
+        end
 
-          if live_idx.nil?
+        missing.each do |row|
+          if renamed = remaining.find { |index| same_index?(row, index) }
+            remaining.delete(renamed)
+            ops << Diff::Operation::RenameIndex.new(table, row.tag, renamed.name, row.current_name)
+          else
             # Managed index disappeared from live state. Recreate.
             ops << Diff::Operation::AddIndex.new(table, row.to_index)
-            next
-          end
-          remaining.delete(live_idx)
-
-          # Validate definition compatibility.
-          stored_unique = row.index_unique || false
-          if live_idx.unique != stored_unique
-            raise Prostore::DriftError.new(
-              "Managed index #{table}.#{row.current_name} has its UNIQUE flag changed " \
-              "externally. Definition changes require a new tag (ADR-0005)."
-            )
           end
         end
+      end
+
+      private def validate_index(adapter : Prostore::Adapter::Base, table : String, row : SchemaTable::Row,
+                                 live : Adapter::LiveIndex, columns : Array(String)) : Nil
+        changed = [] of String
+        changed << "UNIQUE flag" if live.unique != (row.index_unique || false)
+        if row.to_index.btree?
+          stored = row.index_columns || [] of String
+          # A name that is not a column (any more) says nothing.
+          if live.columns != stored && stored.all? { |name| columns.includes?(name) }
+            changed << "columns (#{stored.join(", ")} → #{live.columns.join(", ")})"
+          end
+          if condition_changed?(adapter, row.index_where_sql, live.where_sql, columns)
+            changed << "WHERE clause (#{row.index_where_sql.inspect} → #{live.where_sql.inspect})"
+          end
+        end
+        return if changed.empty?
+
+        raise Prostore::DriftError.new(
+          "Managed index #{table}.#{row.current_name} (tag #{row.tag}) has its #{changed.join(" and ")} changed " \
+          "externally. Definition changes require a new tag (ADR-0005). Drop the index in the database; " \
+          "a dropped one is created again (ADR-0010)."
+        )
+      end
+
+      # PostgreSQL stores a condition in its own notation, so there only added
+      # and removed conditions are found.
+      private def condition_changed?(adapter : Prostore::Adapter::Base, stored : String?, live : String?,
+                                     columns : Array(String)) : Bool
+        return true if stored.nil? != live.nil?
+        adapter.is_a?(Prostore::Adapter::SQLite::Adapter) && !Schema::Condition.equivalent?(stored, live, columns)
+      end
+
+      # Whether a live index with another name is this one. If in doubt it is not,
+      # and the index is created again.
+      private def same_index?(row : SchemaTable::Row, live : Adapter::LiveIndex) : Bool
+        row.to_index.btree? && live.plain &&
+          live.columns == row.index_columns &&
+          live.unique == (row.index_unique || false) &&
+          Schema::Condition.equivalent?(row.index_where_sql, live.where_sql)
       end
 
       # Names that PostgreSQL has cut can be the same for several rows, so the

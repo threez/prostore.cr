@@ -13,11 +13,17 @@ module Prostore
       primary : Bool,
       auto_increment : Bool
 
+    # An expression is listed as `EXPRESSION`. `plain` is false if the index has
+    # something that an `index` declaration cannot express, such as a descending
+    # column, or if it cannot be renamed.
     record LiveIndex,
       name : String,
       columns : Array(String),
       unique : Bool,
-      where_sql : String?
+      where_sql : String?,
+      plain : Bool = false do
+      EXPRESSION = "(expression)"
+    end
 
     record LiveForeignKey,
       name : String,

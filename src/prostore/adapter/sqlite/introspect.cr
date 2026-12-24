@@ -13,6 +13,9 @@ module Prostore
       module Introspect
         extend self
 
+        # The first WHERE of a CREATE INDEX that is not part of a name or string.
+        private INDEX_CONDITION = /\A(?:"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|'(?:[^']|'')*+'|\[[^\]]*+\]|[^"`'\[])*?\bWHERE\b(.*)\z/mi
+
         # User tables (excludes sqlite_* internals and the tables behind FTS5 indexes; the planner caller
         # filters out our prostore_* bookkeeping).
         def table_names(executor : Prostore::Adapter::Base::Executor) : Array(String)
@@ -83,9 +86,15 @@ module Prostore
             next if row[:origin] == "pk"
 
             cols = [] of String
-            executor.query_each("SELECT name FROM pragma_index_info(?)", row[:name]) do |rs2|
+            # Indexes of UNIQUE constraints cannot be dropped.
+            plain = row[:origin] == "c"
+            executor.query_each("SELECT name, \"desc\", coll FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno", row[:name]) do |rs2|
               # NULL for an expression, as in a JSON index.
-              rs2.read(String?).try { |col| cols << col }
+              name = rs2.read(String?)
+              cols << (name || LiveIndex::EXPRESSION)
+              descending = rs2.read(Int32) == 1
+              collation = rs2.read(String?)
+              plain = false if name.nil? || descending || collation != "BINARY"
             end
 
             where_sql = nil
@@ -102,6 +111,7 @@ module Prostore
               columns: cols,
               unique: row[:uniq],
               where_sql: where_sql,
+              plain: plain,
             )
           end
 
@@ -175,9 +185,7 @@ module Prostore
         end
 
         private def extract_where_clause(sql : String) : String?
-          if idx = sql.upcase.index(" WHERE ")
-            sql[(idx + 7)..].strip
-          end
+          sql.match(INDEX_CONDITION).try(&.[1].strip)
         end
       end
     end
