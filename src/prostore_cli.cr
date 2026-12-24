@@ -7,6 +7,7 @@
 #   prostore drift check
 #   prostore backup <destination>
 #   prostore browse
+#   prostore web
 #
 # Requires DATABASE_URL environment variable. The hosting application must
 # require the model classes before invoking this script — typically via a
@@ -14,6 +15,8 @@
 
 require "./prostore"
 require "./prostore/tui/app"
+require "./prostore/web"
+require "option_parser"
 
 USAGE = <<-USAGE
   Usage:
@@ -23,11 +26,28 @@ USAGE = <<-USAGE
     prostore backup <destination>  Write a backup to <destination>
                                    Supports strftime tokens: %Y %m %d %H %M %S
     prostore browse                Launch interactive TUI database browser
+    prostore web                   Serve the web interface. Options: --host HOST (127.0.0.1),
+                                   --port PORT (8081), --read-only. The password is in
+                                   PROSTORE_ADMIN_PASSWORD; without one, only this computer
+                                   can use it
   USAGE
 
 def die(msg : String) : NoReturn
   STDERR.puts msg
   exit 1
+end
+
+def serve_web(conn : Prostore::Connection, args : Array(String)) : Nil
+  host, port, read_only = "127.0.0.1", 8081, false
+  OptionParser.parse(args) do |parser|
+    parser.on("--host HOST", "") { |value| host = value }
+    parser.on("--port PORT", "") { |value| port = value.to_i? || die("expected a port number") }
+    parser.on("--read-only", "") { read_only = true }
+    parser.invalid_option { die(USAGE) }
+    parser.missing_option { die(USAGE) }
+    parser.unknown_args { |rest| die(USAGE) unless rest.empty? }
+  end
+  Prostore::Web.serve(password: ENV["PROSTORE_ADMIN_PASSWORD"]?, host: host, port: port, conn: conn, read_only: read_only)
 end
 
 url = ENV["DATABASE_URL"]? || die("DATABASE_URL is not set")
@@ -60,6 +80,8 @@ begin
     STDOUT.puts "Backup written to #{path}"
   when "browse"
     Prostore::TUI::App.run(conn)
+  when "web"
+    serve_web(conn, ARGV[1..])
   else
     die(USAGE)
   end

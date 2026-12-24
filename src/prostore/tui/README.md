@@ -276,6 +276,8 @@ none of that plumbing lives in this directory anymore. What's left here is
 strictly prostore's own domain layer:
 
 - `Browser` — database access layer (schema introspection, CRUD, filter SQL).
+  Shared with the web interface, like `ColumnTypes` and the conversion of
+  edited text (`Values`): all three live in `src/prostore/browse/`.
 - `Style` — prostore-domain colours and ornaments with no `tui.cr`
   equivalent (FK reference colour, validation-error colour, soft-wrap
   continuation marker, bool badge); delegates to `TUI::TypeStyle` +
@@ -340,7 +342,7 @@ browser.count("users", filter)                    # => Int64 (filtered)
 browser.fetch_rows("users", 50, 0)                # => {col_names, rows}
 browser.fetch_rows("users", 50, 0, filter)        # => filtered page
 browser.fetch_row("users", "id", "1")             # => Hash(String, RowVal)?
-browser.pk_col("users")                           # => "id"
+browser.pk_col("users")                           # => "id", nil if the key has several columns
 browser.portable_types("users")                   # => {"id" => "int64", ...}
 browser.enum_columns("users")                     # => {"status" => EnumColumn{members: [...], is_flags: false}, ...}
 

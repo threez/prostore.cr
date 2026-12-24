@@ -383,29 +383,10 @@ module Prostore
           @field_errors.delete(col.name)
           return
         end
-        if ColumnTypes.binary?(pt, col.type_text)
-          set_error(col, !ColumnTypes.parse_hex(value).nil?,
-            "invalid hex — expected pairs of 0-9 a-f")
-        elsif ColumnTypes.time?(pt, col.type_text)
-          set_error(col, ::TUI::Validation.valid_time?(value),
-            "invalid time — expected YYYY-MM-DD HH:MM:SS")
-        elsif ColumnTypes.int?(pt, col.type_text)
-          set_error(col, ::TUI::Validation.valid_int?(value), "invalid integer")
-        elsif ColumnTypes.float?(pt, col.type_text)
-          set_error(col, ::TUI::Validation.valid_float?(value), "invalid number")
-        elsif ColumnTypes.decimal?(pt, col.type_text)
-          set_error(col, ::TUI::Validation.valid_decimal?(value), "invalid decimal")
-        else
-          @field_errors.delete(col.name)
-        end
-      end
-
-      private def set_error(col : Adapter::LiveColumn, ok : Bool, msg : String) : Nil
-        if ok
-          @field_errors.delete(col.name)
-        else
-          @field_errors[col.name] = msg
-        end
+        Browse::Values.convert(value, col, pt, @enum_columns[col.name]?)
+        @field_errors.delete(col.name)
+      rescue ex : Browse::Values::Invalid
+        @field_errors[col.name] = ex.message.to_s
       end
 
       private def commit_bool_edit : Nil
@@ -760,26 +741,32 @@ module Prostore
           # Pass nullable values through as-is — nil binds to NULL.  Columns
           # the user never touched aren't in @row and are omitted, so the
           # database default applies for them.
-          @browser.insert_row(@table, storage_values(@row))
+          values = storage_values(@row) || return
+          @browser.insert_row(@table, values)
           @on_close.try &.call
         else
           pk = @pk_col
           return unless pk
           # Only edited columns, so untouched values are never rewritten.
-          @browser.update_row(@table, pk, @pk_val,
-            storage_values(@row.select { |col_name, _| col_name != pk && @dirty.includes?(col_name) }))
+          values = storage_values(@row.select { |col_name, _| col_name != pk && @dirty.includes?(col_name) }) || return
+          @browser.update_row(@table, pk, @pk_val, values)
           reload
         end
       end
 
-      # Convert edited hex back to bytes; every other value is bound as a string.
-      private def storage_values(values : Hash(String, RowVal)) : Hash(String, (String | Bytes)?)
-        binary = @schema.columns.compact_map do |col|
-          col.name if ColumnTypes.binary?(@portable_types[col.name]?, col.type_text)
-        end
-        result = {} of String => (String | Bytes)?
-        values.each do |name, value|
-          result[name] = value && binary.includes?(name) ? ColumnTypes.parse_hex(value) : value
+      # The edited texts as values of the columns. Nil if one is invalid,
+      # with the error at the field.
+      private def storage_values(values : Hash(String, RowVal)) : Hash(String, ::DB::Any)?
+        result = {} of String => ::DB::Any
+        @schema.columns.each do |col|
+          next unless values.has_key?(col.name)
+          value = values[col.name]
+          # Left to the database, which knows whether NULL is allowed.
+          result[col.name] = value.try { |text| Browse::Values.convert(text, col, @portable_types[col.name]?, @enum_columns[col.name]?) }
+        rescue ex : Browse::Values::Invalid
+          @field_errors[col.name] = ex.message.to_s
+          @cursor = @schema.columns.index(col) || @cursor
+          return
         end
         result
       end

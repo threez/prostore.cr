@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web interface to browse and edit the database, with `require "prostore/web"`. It can be part of an existing
+  `HTTP::Server` or run on its own, and has an optional password. See "Web interface" in the README.
+- `prostore web` serves the same interface from the command line.
+
+### Changed
+
+- `prostore browse` no longer changes or deletes rows of tables whose primary key has several columns. Before, it used
+  only the first of these columns and could change other rows too.
+
+### Fixed
+
+- `prostore browse` stored an edited bool as text on SQLite. Models could then no longer read the row.
+- `prostore browse` shows JSON columns on PostgreSQL as JSON.
+
 ## [0.12.0] - 2026-12-24
 
 ### Fixed

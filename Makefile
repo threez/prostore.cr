@@ -1,4 +1,4 @@
-.PHONY: all clean fmt fmtcheck lint fix docs spec example-bookstore version tag
+.PHONY: all clean fmt fmtcheck lint fix docs spec example-bookstore example-web web web-test bin/prostore version tag
 
 all: clean fmt lint docs spec
 
@@ -33,6 +33,20 @@ bin/prostore:
 example-bookstore: bin/prostore
 	crystal run examples/bookstore/seed.cr
 	DATABASE_URL=sqlite3://examples/bookstore/bookstore.sqlite3 bin/prostore browse
+
+# The same database in the web interface, http://127.0.0.1:8081, password "bookstore".
+example-web: bin/prostore
+	crystal run examples/bookstore/seed.cr
+	PROSTORE_ADMIN_PASSWORD=bookstore DATABASE_URL=sqlite3://examples/bookstore/bookstore.sqlite3 bin/prostore web
+
+# Build the page of the web interface, src/prostore/web/index.html, from web/.
+# Only needed after changing it.
+web:
+	cd web && npm ci --ignore-scripts && npm run build
+
+# Test the web interface with a headless browser (CHROME, by default the one in PATH).
+web-test: bin/prostore
+	cd web && npm ci --ignore-scripts && npm test
 
 clean:
 	rm -rf docs/

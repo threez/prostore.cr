@@ -35,9 +35,10 @@ for *why*; this README covers *how*.
 9. [Migration system](#migration-system)
 10. [Drift detection](#drift-detection)
 11. [Connection](#connection)
-12. [Operator CLI](#operator-cli)
-13. [Testing](#testing)
-14. [Architecture](#architecture)
+12. [Web interface](#web-interface)
+13. [Operator CLI](#operator-cli)
+14. [Testing](#testing)
+15. [Architecture](#architecture)
 
 ---
 
@@ -1358,6 +1359,57 @@ Use OS-level tools (`find -mtime`, `logrotate`) to prune old backups.
 
 ---
 
+## Web interface
+
+Browse and edit the database in a web browser (ADR-0023). It is opt-in and needs no other files,
+Node or network access: the page is compiled into your binary.
+
+```crystal
+require "prostore"
+require "prostore/web"
+
+# As part of an existing server, at /admin/
+HTTP::Server.new([
+  Prostore::Web::Handler.new(password: ENV["ADMIN_PASSWORD"], path: "/admin"),
+  MyApp.new,
+])
+
+# Or as a server of its own, at http://127.0.0.1:8081/ (blocks)
+Prostore::Web.serve(password: ENV["ADMIN_PASSWORD"], port: 8081)
+```
+
+Records link to the records they reference, and list those that reference them. The tabs above a
+record show how you got there and lead back, and so does the back button. Tables can be searched,
+sorted and filtered, every page has its own address, and `?` lists the keys. The status page shows
+the migrations and changes made outside of prostore.
+
+| Option | Default | |
+|---|---|---|
+| `password:` | required | `nil` turns the login off |
+| `path:` | `"/admin"`, `"/"` for `serve` | Where the page is |
+| `conn:` | default connection | The database |
+| `read_only:` | `false` | Refuse all changes |
+| `session_ttl:` | `12.hours` | Log out after this time without use |
+| `title:` | `"prostore"` | Shown at the top, for example to tell systems apart |
+| `secure_cookie:` | detected | `Handler` only. Set it to `true` if your server itself uses TLS |
+| `host:`, `port:` | `"127.0.0.1"`, `8081` | `serve` only |
+
+Before you make it available to others:
+
+- Whoever has the password can read and change every row. Changes are written directly to the
+  database, past any checks in your application.
+- Use HTTPS. Behind a proxy that sends `X-Forwarded-Proto: https`, the cookie is marked as secure.
+- The proxy must not change the path, and must pass on the `X-Prostore-Admin` header.
+- Without a password, `serve` answers only on this computer. `Handler` does not check this: protect
+  its path yourself.
+- After five wrong passwords, an address has to wait. Behind a proxy, all users share its address.
+- Sessions are kept in memory. A restart ends them, and several processes need sticky sessions.
+
+The tables of prostore itself can be viewed but not changed, and the key of an existing record
+cannot be edited.
+
+---
+
 ## Operator CLI
 
 The `prostore` binary exposes operator commands. Set `DATABASE_URL` in the
@@ -1374,6 +1426,12 @@ prostore drift check
 
 # Abort a stuck in-progress migration (does NOT revert completed steps)
 prostore migrate abort 42
+
+# Browse and edit the database in the terminal
+prostore browse
+
+# The same in a web browser. Options: --host, --port, --read-only
+PROSTORE_ADMIN_PASSWORD=... prostore web
 ```
 
 The same operations are available programmatically:
@@ -1477,7 +1535,11 @@ shards install
 crystal spec spec/unit/                        # unit tests
 crystal spec spec/integration/sqlite/          # SQLite integration tests
 POSTGRES_URL=postgres://... crystal spec       # full matrix
+make example-web                               # web interface with example data, password "bookstore"
 ```
+
+The page of the web interface is built from `web/` with Node. After a change there, run `make web` and
+commit `src/prostore/web/index.html` too. `make web-test` tests it with a headless Chrome.
 
 ---
 
