@@ -20,6 +20,12 @@ ensure
   conn.try(&.close)
 end
 
+private class RDBool < Prostore::Model
+  table_name "rd_bool"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :active, Bool
+end
+
 private def press(detail, char : Char)
   detail.handle_key(::TUI::KeyEvent.new(::TUI::Key::Char, char))
 end
@@ -36,6 +42,26 @@ describe "RecordDetail save" do
       conn.scalar("SELECT name || quote(data) FROM rd_binary").should eq("bX'010203'")
       detail.dirty.should be_empty
     end
+  end
+
+  it "saves a bool so that models can read it" do
+    conn = Prostore::Connection.open("sqlite3::memory:")
+    Prostore::Migration::Runner.migrate(conn, [RDBool] of Prostore::Model.class)
+    conn.exec("INSERT INTO rd_bool (active) VALUES (0)")
+    detail = Prostore::TUI::RecordDetail.new(1, 1, 80, 24, Prostore::TUI::Browser.new(conn), "rd_bool", "id", "1")
+    detail.set_row_value("active", "true")
+    press(detail, 's')
+    conn.scalar("SELECT typeof(active) || active FROM rd_bool").should eq("integer1")
+  ensure
+    conn.try(&.close)
+  end
+
+  it "has no single key for a table with several key columns" do
+    conn = Prostore::Connection.open("sqlite3::memory:")
+    conn.exec("CREATE TABLE pair (a INTEGER, b INTEGER, note TEXT, PRIMARY KEY (a, b))")
+    Prostore::TUI::Browser.new(conn).pk_col("pair").should be_nil
+  ensure
+    conn.try(&.close)
   end
 
   it "shows binary data as hex and saves edited hex as bytes" do

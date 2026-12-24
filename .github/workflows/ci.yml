@@ -32,13 +32,62 @@ jobs:
         run: crystal tool format --check
 
       - name: Compile check
-        run: crystal build src/prostore.cr -o /tmp/prostore_check --no-codegen
+        run: |
+          crystal build src/prostore.cr --no-codegen
+          crystal build src/prostore/web.cr --no-codegen
+          crystal build src/prostore_cli.cr --no-codegen
+
+      - name: The web interface is opt-in
+        run: |
+          echo 'require "./src/prostore"
+          {% raise "require \"prostore\" loads the web interface" if Prostore.has_constant?("Web") %}' > opt_in_check.cr
+          crystal build opt_in_check.cr --no-codegen
+          rm opt_in_check.cr
 
       - name: Build ameba
         run: cd lib/ameba && shards build ameba
 
       - name: Lint
         run: lib/ameba/bin/ameba
+
+  # ---------------------------------------------------------------------------
+  # Web interface: the committed page must match its sources, and the browser
+  # tests run against the bookstore example. Chrome is part of the runner image.
+  # ---------------------------------------------------------------------------
+  web:
+    name: Web UI
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.22.2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cache shards
+        uses: actions/cache@v6
+        with:
+          path: lib
+          key: ${{ runner.os }}-shards-${{ hashFiles('shard.lock') }}
+          restore-keys: ${{ runner.os }}-shards-
+
+      - run: shards install
+
+      - name: Build the page
+        run: make web
+
+      - name: The committed page is up to date
+        run: git diff --exit-code --stat src/prostore/web/index.html
+
+      - name: Browser tests
+        run: make web-test
 
   # ---------------------------------------------------------------------------
   # SQLite test job. Runs unit specs, SQLite-only integration specs, and

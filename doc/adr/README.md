@@ -30,3 +30,4 @@ Format follows Michael Nygard's lightweight convention.
 | 0020 | [Transactions belong to the fiber](0020-fiber-bound-transactions.md) | Accepted (2026-12-23) |
 | 0021 | [Bulk writes](0021-bulk-writes.md) | Accepted (2026-12-23) |
 | 0022 | [`save` writes only changed columns](0022-save-changed-columns.md) | Accepted (2026-12-23) |
+| 0023 | [Web interface](0023-web-interface.md) | Accepted (2026-12-24) |

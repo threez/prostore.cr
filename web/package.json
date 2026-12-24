@@ -1,0 +1,16 @@
+{
+  "name": "prostore-web",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "vite build",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.2",
+    "puppeteer-core": "26.3.0",
+    "vite": "8.4.6",
+    "vue": "3.5.48"
+  }
+}
