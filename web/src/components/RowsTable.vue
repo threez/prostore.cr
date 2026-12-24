@@ -10,9 +10,10 @@ const props = defineProps({
   table: Object,
   state: Object, // page, q, in, sort, dir, match
   picking: Boolean,
+  selected: Map, // by the key as JSON, while records are being selected
   startAt: { type: Number, default: 0 },
 })
-const emit = defineEmits(["change", "choose", "loaded", "focus-row"])
+const emit = defineEmits(["change", "choose", "loaded", "focus-row", "select"])
 
 const result = ref(null)
 const error = ref(null)
@@ -67,8 +68,20 @@ function applySearch() {
   emit("change", { q: search.value, page: 1 })
 }
 
+// The button. It also puts away the keyboard of a phone, which hides the result.
+function searchNow() {
+  searchField.value.blur()
+  if (search.value === props.state.q) load()
+  else applySearch()
+}
+
+const touch = matchMedia("(pointer: coarse)")
 function searchKey(event) {
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && touch.matches) {
+    // The key of the phone says "search", so it does not take a record.
+    event.stopPropagation()
+    searchNow()
+  } else if (event.key === "Enter") {
     // While choosing, Enter takes the record, once the search is done.
     if (search.value !== props.state.q) {
       chooseWhenLoaded = props.picking
@@ -119,6 +132,26 @@ const alignRight = (column) => isNumber(column) && !references.value[column.name
 
 const choose = (row) => row?.key && emit("choose", row, result.value.columns)
 
+// ---- selecting ----
+
+const isSelected = (row) => !!row.key && props.selected.has(JSON.stringify(row.key))
+const selectable = computed(() => (result.value?.rows ?? []).filter((row) => row.key))
+const selectedHere = computed(() => (props.selected ? selectable.value.filter(isSelected).length : 0))
+const select = (rows, on) => emit("select", rows.filter((row) => row.key), on, result.value.columns)
+
+function clickRow(event, row, index) {
+  const from = focused.value
+  focused.value = index
+  if (!props.selected) return choose(row)
+  // With Shift, all from the last one to this one.
+  const range = event.shiftKey ? result.value.rows.slice(Math.min(from, index), Math.max(from, index) + 1) : [row]
+  select(range, event.shiftKey || !isSelected(row))
+}
+function selectFocused() {
+  const row = result.value?.rows[focused.value]
+  if (row?.key) select([row], !(props.selected && isSelected(row)))
+}
+
 function key(event) {
   if (event.key === "Enter" && event.target.closest?.("button, a")) return false
   if (event.key === "Enter" && loading.value) {
@@ -131,7 +164,7 @@ function key(event) {
     ArrowUp: () => move(-1),
     PageDown: () => turn(1),
     PageUp: () => turn(-1),
-    Enter: () => choose(result.value?.rows[focused.value]),
+    Enter: () => (props.selected ? selectFocused() : choose(result.value?.rows[focused.value])),
   }[event.key]
   if (!action) return false
   event.preventDefault()
@@ -141,6 +174,7 @@ function key(event) {
 defineExpose({
   key,
   reload: load,
+  selectFocused,
   focusSearch: () => searchField.value?.focus(),
   focusedRow: () => result.value?.rows[focused.value],
 })
@@ -148,12 +182,15 @@ defineExpose({
 
 <template>
   <div class="rows-tools">
-    <input
-      v-if="table.searchable.length" ref="searchField" v-model="search" type="search" class="search" aria-label="Search"
-      :placeholder="`Search in ${(index?.columns ?? table.searchable).join(', ')}`"
-      :title="index ? 'Finds records with all words. &quot;Two words&quot; in quotes have to follow each other.' : `Searches in ${table.searchable.join(', ')}`"
-      @input="typed" @keydown="searchKey"
-    />
+    <div v-if="table.searchable.length" class="search-box" role="search">
+      <input
+        ref="searchField" v-model="search" type="search" enterkeyhint="search" class="search" aria-label="Words to search for"
+        :placeholder="`Search in ${(index?.columns ?? table.searchable).join(', ')}`"
+        :title="index ? 'Finds records with all words. &quot;Two words&quot; in quotes have to follow each other.' : `Searches in ${table.searchable.join(', ')}`"
+        @input="typed" @keydown="searchKey"
+      />
+      <button type="button" @click="searchNow">Search</button>
+    </div>
     <select
       v-if="table.searchIndexes.length" class="search-in" aria-label="How to search" :value="index?.name ?? 'text'"
       @change="emit('change', { in: $event.target.value, page: 1 })"
@@ -175,10 +212,16 @@ defineExpose({
   </div>
 
   <p v-if="error" class="problem" role="alert">{{ error }} <button type="button" @click="load">Try again</button></p>
-  <div v-if="result" class="rows" :class="{ stale: loading }">
+  <div v-if="result" class="rows" :class="{ stale: loading, selecting: selected }">
     <table>
       <thead>
         <tr>
+          <th v-if="selected" class="select">
+            <label><input
+              type="checkbox" aria-label="Select all on this page" :disabled="!selectable.length" :checked="selectedHere > 0 && selectedHere === selectable.length"
+              :indeterminate="selectedHere > 0 && selectedHere < selectable.length" @change="select(selectable, $event.target.checked)"
+            /></label>
+          </th>
           <th
             v-for="column in columns" :key="column.name" :class="{ number: alignRight(column) }"
             :aria-sort="state.sort === column.name ? (state.dir === 'desc' ? 'descending' : 'ascending') : undefined"
@@ -192,13 +235,16 @@ defineExpose({
       <tbody ref="body">
         <tr
           v-for="(row, index) in result.rows" :key="row.key?.join() ?? index" :class="{ focused: index === focused, closed: !row.key }"
-          @click="focused = index; choose(row)"
+          @click="clickRow($event, row, index)"
         >
+          <td v-if="selected" class="select">
+            <input type="checkbox" :aria-label="`Select ${row.key?.join(', ')}`" :disabled="!row.key" :checked="isSelected(row)" />
+          </td>
           <td v-for="(value, position) in row.cells" :key="position" :class="{ number: alignRight(columns[position]), null: value === null }">
-            <RouteLink v-if="!picking && row.key && columns[position].primary" :to="to.record(table.name, row.key)" class="key">
+            <RouteLink v-if="!picking && !selected && row.key && columns[position].primary" :to="to.record(table.name, row.key)" class="key">
               {{ display(columns[position], value) }}
             </RouteLink>
-            <RouteLink v-else-if="!picking && linkOf(row, columns[position])" :to="linkOf(row, columns[position])" class="reference">
+            <RouteLink v-else-if="!picking && !selected && linkOf(row, columns[position])" :to="linkOf(row, columns[position])" class="reference">
               {{ display(columns[position], value) }} {{ labelOf(row, position) }}
             </RouteLink>
             <template v-else>{{ display(columns[position], value) }} {{ labelOf(row, position) }}</template>

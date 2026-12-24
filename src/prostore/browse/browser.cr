@@ -248,6 +248,23 @@ module Prostore
         raise NotFound.new("The row does not exist any more") if changed.rows_affected == 0
       end
 
+      # Delete several rows, or none if there is an error. Returns how many there
+      # were. A single statement, so that rows can reference each other.
+      def delete_all(table : String, keys : Array(Hash(String, String))) : Int64
+        return 0_i64 if keys.empty?
+        columns = key_columns(table)
+        types = portable_types(table)
+        live = schema(table).columns.to_h { |column| {column.name, column.type_text} }
+        args = [] of ::DB::Any
+        rows = keys.map do |key|
+          check_key(table, columns, key)
+          clauses, values = match_clauses(key.transform_values(&.as(String?)), args.size) { |name, text| Values.key(text, types[name]?, live[name]? || "") }
+          args.concat(values)
+          "(#{clauses.join(" AND ")})"
+        end
+        @conn.exec("DELETE FROM #{@conn.adapter.quote_ident(table)} WHERE #{rows.join(" OR ")}", args: args).rows_affected
+      end
+
       # Insert a row and return its key, which is empty for a table without one.
       def insert(table : String, data : Hash(String, ::DB::Any)) : Array(RowVal)
         quote = ->(name : String) { @conn.adapter.quote_ident(name) }
@@ -266,12 +283,14 @@ module Prostore
       end
 
       private def key_where(table : String, key : Hash(String, String), offset : Int32 = 0) : {String, Array(::DB::Any)}
-        columns = key_columns(table)
-        if columns.empty? || columns.to_set != key.keys.to_set
-          raise Prostore::Error.new("The key of #{table} is (#{columns.join(", ")})")
-        end
+        check_key(table, key_columns(table), key)
         clauses, args = match_clauses(table, key.transform_values(&.as(String?)), offset)
         {" WHERE #{clauses.join(" AND ")}", args}
+      end
+
+      private def check_key(table : String, columns : Array(String), key : Hash(String, String)) : Nil
+        return if !columns.empty? && columns.to_set == key.keys.to_set
+        raise Prostore::Error.new("The key of #{table} is (#{columns.join(", ")})")
       end
 
       private def match_clauses(table : String, match : Hash(String, String?), offset : Int32) : {Array(String), Array(::DB::Any)}

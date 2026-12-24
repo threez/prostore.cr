@@ -65,7 +65,7 @@ async function logout() {
 useKeys({ h: toggleSidebar, "?": () => (ui.help = true) })
 const shortcuts = [
   ["/", "Search"], ["↑ ↓", "Move between records"], ["Enter", "Open the record"], ["Page up, Page down", "Turn the page"],
-  ["f", "Filter"], ["n", "New record"], ["e", "Edit the first field"], ["s, or Ctrl+S while typing", "Save"], ["d", "Delete the record"],
+  ["f", "Filter"], ["n", "New record"], ["e", "Edit the first field"], ["s, or Ctrl+S while typing", "Save"], ["x", "Select the record"], ["d", "Delete the record, or those selected"],
   ["Esc", "Leave the field, then the record"], ["h", "Hide or show the tables"], ["?", "This list"],
 ]
 </script>

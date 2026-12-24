@@ -1385,6 +1385,9 @@ the migrations and changes made outside of prostore.
 
 - **Search** uses the [`search_index`](#search_index-adr-0018) of a table if it has one, best match
   first. It can be switched to any part of the text, which reads the whole table.
+- **Filter** compares a column with a value. A referenced record is chosen by its name.
+- **Select** marks up to 500 records, also on several pages, to delete them together. If one of them
+  cannot be deleted, none is.
 - **Export CSV** saves all records of a list, with its search, filters and order. NULL is an empty
   field, an empty text is `""`.
 - **Create backup**, on the status page, downloads a [backup](#backup). It is first written to the

@@ -15,6 +15,10 @@ module Prostore
     class Api
       PAGE_SIZE = 50
 
+      # How many records one request can delete. SQLite limits the depth of a
+      # condition to 1000.
+      MAX_DELETE = 500
+
       # Longer values are cut in lists.
       MAX_CELL = 200
 
@@ -69,15 +73,16 @@ module Prostore
 
       def call(method : String, endpoint : String, params : HTTP::Params, body : Hash(String, JSON::Any)?) : String?
         case {method, endpoint}
-        when {"GET", "tables"} then tables
-        when {"GET", "table"}  then describe(*table(params))
-        when {"GET", "count"}  then count(params)
-        when {"GET", "rows"}   then rows(params)
-        when {"GET", "row"}    then row(params)
-        when {"GET", "status"} then status
-        when {"POST", "row"}   then insert(params, body)
-        when {"PATCH", "row"}  then update(params, body)
-        when {"DELETE", "row"} then delete(params)
+        when {"GET", "tables"}  then tables
+        when {"GET", "table"}   then describe(*table(params))
+        when {"GET", "count"}   then count(params)
+        when {"GET", "rows"}    then rows(params)
+        when {"GET", "row"}     then row(params)
+        when {"GET", "status"}  then status
+        when {"POST", "row"}    then insert(params, body)
+        when {"PATCH", "row"}   then update(params, body)
+        when {"DELETE", "row"}  then delete(params)
+        when {"POST", "delete"} then delete_all(params, body)
         else
           raise Failure.new("There is no #{method} #{endpoint}", HTTP::Status::NOT_FOUND)
         end
@@ -304,8 +309,11 @@ module Prostore
       end
 
       private def key(params, table : Table) : Hash(String, String)
+        key(params.fetch_all("k"), table)
+      end
+
+      private def key(values : Array(String), table : Table) : Hash(String, String)
         raise Failure.new("The table has no primary key") if table.key.empty?
-        values = params.fetch_all("k")
         raise Failure.new("The key is (#{table.key.join(", ")})") if values.size != table.key.size
         table.key.zip(values).to_h
       end
@@ -364,6 +372,19 @@ module Prostore
         name, table = writable_table(params)
         browser.delete(name, key(params, table))
         nil
+      end
+
+      # Deletes the records with the `keys`, or none if there is an error. Those
+      # that are already gone are not counted.
+      private def delete_all(params, body) : String
+        name, table = writable_table(params)
+        input = body.try(&.["keys"]?).try(&.as_a?) || raise Failure.new("The keys are missing")
+        raise Failure.new("Only #{MAX_DELETE} records can be deleted at once") if input.size > MAX_DELETE
+        keys = input.map do |item|
+          values = item.as_a?.try(&.map { |part| part.as_s? || raise Failure.new("A key has to be a list of strings") })
+          key(values || raise(Failure.new("A key has to be a list of strings")), table)
+        end
+        {deleted: browser.delete_all(name, keys)}.to_json
       end
 
       private def values(table : Table, body : Hash(String, JSON::Any)?) : Hash(String, ::DB::Any)

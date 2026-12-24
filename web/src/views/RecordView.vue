@@ -1,7 +1,7 @@
 <script setup>
 // An existing record, or a new one if the route is "create".
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue"
-import { api, get, rowParams } from "../api"
+import { api, get, referenceLabel, rowParams } from "../api"
 import { isDialogOpen, isTyping, useKeys } from "../keys"
 import { leave, leaveForGood, setGuard, setLabel, swap, to } from "../router"
 import { ask, say } from "../ui"
@@ -67,11 +67,10 @@ async function load() {
 // A new record can start with references, of which only the key is known.
 async function nameReferences() {
   for (const [index, reference] of props.table.references.entries()) {
-    const target = () => referenceTarget(reference, (column) => form[column])
-    const key = target()?.key
-    if (!key) continue
-    const text = await get("row", rowParams(reference.table, key)).then((answer) => answer.label, () => null)
-    if (String(target()?.key) === String(key)) labels.value[index] = text
+    const target = () => String(referenceTarget(reference, (column) => form[column])?.key)
+    const before = target()
+    const text = await referenceLabel(reference, (column) => form[column])
+    if (target() === before) labels.value[index] = text
   }
 }
 

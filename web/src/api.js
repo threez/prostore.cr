@@ -1,4 +1,5 @@
 import { reactive } from "vue"
+import { referenceTarget } from "./values"
 
 export const session = reactive({ ready: false, title: "prostore", login: true, loggedIn: false, readOnly: false })
 
@@ -92,3 +93,9 @@ export async function describe(name) {
 }
 
 export const rowParams = (table, key) => [["t", table], ...key.map((part) => ["k", part])]
+
+// What the record is called that a reference points to, or null.
+export async function referenceLabel(reference, valueOf) {
+  const key = referenceTarget(reference, valueOf)?.key
+  return key ? get("row", rowParams(reference.table, key)).then((answer) => answer.label, () => null) : null
+}

@@ -297,6 +297,44 @@ BACKENDS.each do |backend|
       end
     end
 
+    it "deletes several records, or none" do
+      with_items(backend) do |client|
+        ids = (1..4).map { add_item(client) }
+        client.json("POST", "delete?t=web_item", {keys: [[ids[0]], [ids[2]], ["999"]]})["deleted"].should eq(2)
+        client.json("GET", "rows?t=web_item")["rows"].as_a.map(&.["key"][0].as_s).should eq([ids[1], ids[3]])
+        client.json("POST", "delete?t=web_item", {keys: [] of Array(String)})["deleted"].should eq(0)
+
+        owners = %w[Ada Alan].map { |name| client.json("POST", "row?t=web_owner", {values: {name: name}})["key"][0].as_s }
+        add_item(client, owner_id: owners[1])
+        client.json("POST", "delete?t=web_owner", {keys: owners.map { |id| [id] }}, 422)
+        client.json("GET", "count?t=web_owner")["count"].should eq(2)
+      end
+    end
+
+    it "deletes as many records at once as it allows" do
+      with_items(backend) do |client|
+        id = add_item(client)
+        limit = Prostore::Web::Api::MAX_DELETE
+        keys = (1..limit).map { |number| [number == limit ? id : (number + 1000).to_s] }
+        client.json("POST", "delete?t=web_item", {keys: keys})["deleted"].should eq(1)
+        client.json("POST", "delete?t=web_item", {keys: keys + [["1"]]}, 400)
+      end
+    end
+
+    it "refuses incomplete keys when deleting several records" do
+      backend.with_connection do |conn|
+        conn.exec("CREATE TABLE web_pair (a TEXT NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b))")
+        client = web_client
+        {"x", "y"}.each { |text| (1..2).each { |number| client.json("POST", "row?t=web_pair", {values: {a: text, b: number.to_s}}) } }
+        client.json("POST", "delete?t=web_pair", {keys: [["x"]]}, 400)
+        client.json("POST", "delete?t=web_pair", {keys: [["x", nil]]}, 400)
+        client.json("POST", "delete?t=web_pair", {keys: ["x"]}, 400)
+        client.json("POST", "delete?t=web_pair", {values: [["x", "1"]]}, 400)
+        client.json("POST", "delete?t=web_pair", {keys: [["x", "1"], ["y", "2"]]})["deleted"].should eq(2)
+        client.json("GET", "rows?t=web_pair")["rows"].as_a.map(&.["key"]).should eq([["x", "2"], ["y", "1"]])
+      end
+    end
+
     it "uses all columns of a key, with any characters" do
       backend.with_connection do |conn|
         conn.exec(%(CREATE TABLE "web pair" (a TEXT NOT NULL, b INTEGER NOT NULL, note TEXT, PRIMARY KEY (a, b))))
@@ -350,6 +388,7 @@ BACKENDS.each do |backend|
         client.json("GET", "rows?t=prostore_meta")["total"].as_i.should be > 0
         client.json("POST", "row?t=prostore_meta", {values: {key: "a"}}, 403)
         client.json("DELETE", "row?t=prostore_meta&k=internal_version", status: 403)
+        client.json("POST", "delete?t=prostore_meta", {keys: [["internal_version"]]}, 403)
       end
     end
 
@@ -360,6 +399,7 @@ BACKENDS.each do |backend|
         client.json("POST", "row?t=web_item", {values: ITEM}, 403)
         client.json("PATCH", "row?t=web_item&k=1", {values: ITEM}, 403)
         client.json("DELETE", "row?t=web_item&k=1", status: 403)
+        client.json("POST", "delete?t=web_item", {keys: [["1"]]}, 403)
       end
     end
 
