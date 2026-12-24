@@ -9,7 +9,7 @@ const emit = defineEmits(["close", "choose"])
 const table = ref(null)
 const error = ref(null)
 const rows = useTemplateRef("rows")
-const state = reactive({ page: 1, q: "", sort: "", dir: "asc", match: [] })
+const state = reactive({ page: 1, q: "", in: "", sort: "", dir: "asc", match: [] })
 
 onMounted(async () => {
   try {

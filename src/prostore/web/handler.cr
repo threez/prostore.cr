@@ -4,6 +4,7 @@ require "http/server/handler"
 require "log"
 require "../connection"
 require "./api"
+require "./backups"
 require "./session"
 
 module Prostore
@@ -58,6 +59,7 @@ module Prostore
         @path = Handler.normalize_path(path)
         @sessions = password.try { |secret| Sessions.new(secret, session_ttl) }
         @api = Api.new(-> { @conn || Prostore.default_connection }, @read_only)
+        @backups = Backups.new(@title)
       end
 
       def call(context : HTTP::Server::Context) : Nil
@@ -144,7 +146,32 @@ module Prostore
         when {"POST", "logout"} then return logout(context)
         end
         raise Api::Failure.new("Not logged in", HTTP::Status::UNAUTHORIZED) unless logged_in?(request)
+
+        case {request.method, endpoint}
+        when {"GET", "export"}
+          @api.export(request.query_params, context.response)
+          return ""
+        when {"POST", "backup"}
+          ready = @backups.create(@conn || Prostore.default_connection)
+          Log.info { "Backup created for #{remote_address(request)}" }
+          return {id: ready.id, name: ready.name, size: ready.size}.to_json
+        when {"GET", "backup"}
+          send_backup(request.query_params["id"]? || "", context.response)
+          return ""
+        end
         @api.call(request.method, endpoint, request.query_params, request.method == "GET" ? nil : read_body(request))
+      end
+
+      private def send_backup(id : String, response) : Nil
+        ready = @backups.find?(id) || raise Api::Failure.new("This backup does not exist any more", HTTP::Status::NOT_FOUND)
+        File.open(ready.path) do |file|
+          response.content_type = "application/octet-stream"
+          response.headers["Content-Disposition"] = Api.attachment(ready.name)
+          response.content_length = ready.size
+          IO.copy(file, response)
+          response.flush
+        end
+        @backups.discard(id)
       end
 
       private def session(context) : String

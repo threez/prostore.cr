@@ -2,13 +2,13 @@
 // A page of rows, with search, sorting and paging. Used for the page of a table
 // and to choose a referenced record.
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue"
-import { get } from "../api"
+import { get, listParams, searchIndex } from "../api"
 import { to } from "../router"
 import { display, isNumber, referenceTarget } from "../values"
 
 const props = defineProps({
   table: Object,
-  state: Object, // page, q, sort, dir, match
+  state: Object, // page, q, in, sort, dir, match
   picking: Boolean,
   startAt: { type: Number, default: 0 },
 })
@@ -23,6 +23,7 @@ const searchField = useTemplateRef("searchField")
 const body = useTemplateRef("body")
 
 const byName = computed(() => Object.fromEntries(props.table.columns.map((column) => [column.name, column])))
+const index = computed(() => searchIndex(props.table, props.state))
 const columns = computed(() => (result.value?.columns ?? []).map((name) => byName.value[name] ?? { name }))
 const pages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / (result.value?.pageSize ?? 1))))
 // A column can only show one link, so take the first reference that uses it.
@@ -34,11 +35,7 @@ let chooseWhenLoaded = false
 let request = 0
 async function load() {
   const number = ++request
-  const { page, q, sort, dir, match } = props.state
-  const params = [["t", props.table.name], ["page", page]]
-  if (q) params.push(["q", q])
-  if (sort) params.push(["sort", sort], ["dir", dir])
-  for (const [column, value] of match) params.push(...(value === null ? [["fn", column]] : [["fc", column], ["fv", value]]))
+  const params = [...listParams(props.table, props.state), ["page", props.state.page]]
   loading.value = true
   try {
     const answer = await get("rows", params)
@@ -153,12 +150,22 @@ defineExpose({
   <div class="rows-tools">
     <input
       v-if="table.searchable.length" ref="searchField" v-model="search" type="search" class="search" aria-label="Search"
-      :placeholder="`Search in ${table.searchable.join(', ')}`" :title="`Searches in ${table.searchable.join(', ')}`"
+      :placeholder="`Search in ${(index?.columns ?? table.searchable).join(', ')}`"
+      :title="index ? 'Finds records with all words. &quot;Two words&quot; in quotes have to follow each other.' : `Searches in ${table.searchable.join(', ')}`"
       @input="typed" @keydown="searchKey"
     />
+    <select
+      v-if="table.searchIndexes.length" class="search-in" aria-label="How to search" :value="index?.name ?? 'text'"
+      @change="emit('change', { in: $event.target.value, page: 1 })"
+    >
+      <option v-for="{ name, columns: names } in table.searchIndexes" :key="name" :value="name">
+        Whole words{{ table.searchIndexes.length > 1 ? ` in ${names.join(", ")}` : "" }}
+      </option>
+      <option value="text">Any part of the text</option>
+    </select>
     <slot />
     <div v-if="result" class="pager">
-      <span class="count">{{ result.total.toLocaleString() }} {{ result.total === 1 ? "record" : "records" }}</span>
+      <span class="count">{{ result.total.toLocaleString() }} {{ result.total === 1 ? "record" : "records" }}{{ index && state.q && !state.sort && result.total > 1 ? ", best first" : "" }}</span>
       <template v-if="pages > 1">
         <button type="button" :disabled="state.page <= 1" aria-label="Previous page" @click="turn(-1)">‹</button>
         <span>{{ state.page }} of {{ pages.toLocaleString() }}</span>
@@ -200,7 +207,10 @@ defineExpose({
       </tbody>
     </table>
     <p v-if="!result.rows.length" class="empty">
-      <template v-if="state.q">No record contains “{{ state.q }}”.</template>
+      <template v-if="state.q">
+        No record contains “{{ state.q }}”{{ index ? " as whole words." : "." }}
+        <button v-if="index" type="button" class="quiet" @click="emit('change', { in: 'text', page: 1 })">Search in any part of the text</button>
+      </template>
       <template v-else-if="state.match.length">No record matches the filter.</template>
       <template v-else>This table is empty.</template>
     </p>

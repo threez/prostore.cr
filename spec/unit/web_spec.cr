@@ -17,7 +17,51 @@ private def log_in(handler, password = "secret", headers = {} of String => Strin
   call(handler, "POST", "/admin/api/login", {password: password}.to_json, headers)
 end
 
+private def with_backups(keep = 1.minute, &)
+  conn = Prostore::Connection.open("sqlite3::memory:")
+  backups = Prostore::Web::Backups.new("t", keep)
+  yield backups, conn
+ensure
+  backups.try(&.discard)
+  begin
+    conn.try(&.close)
+  rescue SQLite3::Exception
+    # The driver raises the error of a failed statement again.
+  end
+end
+
 describe Prostore::Web do
+  describe Prostore::Web::Backups do
+    it "keeps one backup, which only its owner can read" do
+      with_backups do |backups, conn|
+        first = backups.create(conn)
+        File.info(File.dirname(first.path)).permissions.value.should eq(0o700)
+        second = backups.create(conn)
+        File.exists?(first.path).should be_false
+        backups.find?(first.id).should be_nil
+        backups.find?(second.id).should eq(second)
+      end
+    end
+
+    it "deletes a backup that nobody fetches" do
+      with_backups(20.milliseconds) do |backups, conn|
+        ready = backups.create(conn)
+        sleep 100.milliseconds
+        backups.find?(ready.id).should be_nil
+        File.exists?(ready.path).should be_false
+      end
+    end
+
+    it "leaves nothing behind after an error" do
+      with_backups do |backups, conn|
+        before = Dir.glob(File.join(Dir.tempdir, "prostore-backup-*")).size
+        conn.exec("BEGIN") # `VACUUM` is refused in a transaction
+        expect_raises(Exception) { backups.create(conn) }
+        Dir.glob(File.join(Dir.tempdir, "prostore-backup-*")).size.should eq(before)
+      end
+    end
+  end
+
   describe Prostore::Web::Handler do
     it "serves the page below its path and passes everything else on" do
       handler = Handler.new(password: "secret")
@@ -49,7 +93,7 @@ describe Prostore::Web do
 
     it "needs a login" do
       handler = Handler.new(password: "secret")
-      %w[tables table?t=x rows?t=x status nope].each { |path| call(handler, "GET", "/admin/api/#{path}").status_code.should eq(401) }
+      %w[tables table?t=x rows?t=x status export?t=x backup?id=x nope].each { |path| call(handler, "GET", "/admin/api/#{path}").status_code.should eq(401) }
       call(handler, "DELETE", "/admin/api/row?t=x").status_code.should eq(401)
       ["", "Secret", "secret "].each { |password| log_in(handler, password).status_code.should eq(401) }
       call(handler, "POST", "/admin/api/login", "[]").status_code.should eq(400)

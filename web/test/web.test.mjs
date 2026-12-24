@@ -3,7 +3,7 @@
 // pictures of the pages.
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, afterEach, before, beforeEach, test } from "node:test"
@@ -139,10 +139,10 @@ test("searches, sorts and turns pages", async () => {
 
   await page.keyboard.press("/")
   await page.keyboard.type("volume 12")
-  await sees(".pager", "2 records")
+  await sees(".pager", "2 records, best first")
   assert.match(page.url(), /#\/t\/book\?q=volume\+12$/)
   await page.reload()
-  await sees(".pager", "2 records")
+  await sees(".pager", "2 records, best first")
 
   await click("title")
   await until(() => page.$eval("th[aria-sort]", (cell) => cell.ariaSort), "ascending")
@@ -153,7 +153,62 @@ test("searches, sorts and turns pages", async () => {
   assert.deepEqual(await column("perms"), ["Read", "Read"])
 
   await fillSearch("nothing like this")
-  await sees(".rows .empty", "No record contains “nothing like this”.")
+  await sees(".rows .empty", "No record contains “nothing like this” as whole words. Search in any part of the text")
+})
+
+test("searches full text, best match first", async () => {
+  await login("#/t/book")
+  await page.waitForSelector("tbody tr")
+  // Other forms of the word, and words that are not complete.
+  await fillSearch("compiling program")
+  await sees(".pager", (words) => /^\d+ records, best first$/.test(words))
+  await shot("full-text")
+  await fillSearch("ompil")
+  await sees(".pager", "0 records")
+  await clickText("Search in any part", ".empty")
+  await sees(".pager", (words) => words.startsWith("120 records ‹"))
+  assert.match(page.url(), /in=text/)
+  await page.reload()
+  await page.waitForSelector("tbody tr")
+  assert.equal(await page.$eval(".search-in", (select) => select.value), "text")
+})
+
+test("filters by a column", async () => {
+  await login("#/t/book")
+  await page.waitForSelector("tbody tr")
+  await page.keyboard.press("f")
+  await sees("dialog h2", "Filter book")
+  await page.select("#filter-column", "tier")
+  await clickText("Gold", "dialog")
+  await shot("filter")
+  await clickText("Filter", "dialog .primary")
+  await sees(".chip", "tier is Gold ×")
+  await until(() => column("title"), (titles) => titles.length === 1 && titles[0].startsWith("Notes"))
+  await click("Remove the filter tier is Gold")
+  await clickText("Filter", ".rows-tools .quiet")
+  await page.select("#filter-column", "pages")
+  await clickText("Only null", "dialog")
+  await until(() => column("title"), ["On Computable Numbers"])
+})
+
+test("downloads a list and a backup", async () => {
+  const downloads = join(directory, "downloads")
+  const session = await browser.target().createCDPSession()
+  await session.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, browserContextId: context.id })
+  const file = (pattern) => until(async () => readdirSync(downloads).find((name) => pattern.test(name)) ?? "", (name) => pattern.test(name))
+
+  await login("#/t/book?q=volume+12")
+  await sees(".pager", "2 records, best first")
+  await clickText("Export CSV", ".page-title")
+  const csv = readFileSync(join(downloads, await file(/^book\.csv$/)), "utf8")
+  assert.equal(csv.trim().split("\r\n").length, 3)
+
+  await clickText("Status", ".top")
+  await clickText("Create backup")
+  await sees(".backup [role=status]", (words) => /^Created prostore-.*\.sqlite3, .* The download has started\.$/.test(words))
+  await shot("backup")
+  const copy = readFileSync(join(downloads, await file(/^prostore-.*\.sqlite3$/)))
+  assert.equal(copy.subarray(0, 15).toString(), "SQLite format 3")
 })
 
 async function fillSearch(words) {

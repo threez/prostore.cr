@@ -35,6 +35,11 @@ not load it.
   the page itself.
 - The terminal and the web interface share `Prostore::Browse`, which reads and
   writes rows and converts the entered text to the type of the column.
+- A backup is created by one request and fetched by another, so that the page can
+  show errors. It waits in a directory that only the user of the process can
+  read, for ten minutes at most.
+- Restoring a backup, running migrations and free SQL are left out. They can
+  destroy more than one row, and there are no roles to limit them to.
 - The tables of prostore itself are read-only. A wrong value there can break
   the next migration.
 

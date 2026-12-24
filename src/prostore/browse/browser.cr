@@ -19,7 +19,9 @@ module Prostore
     # text columns: `col1 LIKE '%term%' OR col2 LIKE '%term%' OR …`.
     # Held as plain values so Browser can compose them into both COUNT and
     # SELECT statements while still using parameterised placeholders.
-    record Filter, term : String, columns : Array(String)
+    # Rows that contain `term` in one of `columns`, or that `index` finds with a
+    # full-text search (ADR-0018).
+    record Filter, term : String, columns : Array(String), index : Schema::Index? = nil
 
     # Sort rows by one column, then by the key.
     record Sort, column : String, descending : Bool = false
@@ -44,45 +46,60 @@ module Prostore
 
       def count(table : String, filter : Filter? = nil,
                 match : Hash(String, String?)? = nil) : Int64
-        qt = @conn.adapter.quote_ident(table)
-        where_sql, args = build_where(table, filter, match)
-        sql = "SELECT COUNT(*) FROM #{qt}#{where_sql}"
-        if args.empty?
-          @conn.scalar(sql).as(Int64)
-        else
-          @conn.scalar(sql, args: args).as(Int64)
-        end
+        selection = selection(table, filter, match)
+        sql = "SELECT COUNT(*) FROM #{@conn.adapter.quote_ident(table)}#{selection.sql}"
+        @conn.scalar(sql, args: selection.args).as(Int64)
       end
 
-      # Returns column names and rows. Values are String or nil.
+      # Returns column names and rows. Values are String or nil. The best matches of
+      # a full-text search come first, unless there is a `sort`.
       def fetch_rows(table : String, limit : Int32, offset : Int32,
                      filter : Filter? = nil, sort : Sort? = nil,
                      match : Hash(String, String?)? = nil) : Tuple(Array(String), Array(Row))
-        qt = @conn.adapter.quote_ident(table)
-        where_sql, args = build_where(table, filter, match)
-        ph_limit = @conn.adapter.placeholder(args.size + 1)
-        ph_offset = @conn.adapter.placeholder(args.size + 2)
-        sql = "SELECT * FROM #{qt}#{where_sql}#{order_clause(table, sort)} LIMIT #{ph_limit} OFFSET #{ph_offset}"
-        all_args = args + [limit.as(::DB::Any), offset.as(::DB::Any)]
+        sql, args = select_rows(table, filter, sort, match)
+        sql += " LIMIT #{@conn.adapter.placeholder(args.size + 1)} OFFSET #{@conn.adapter.placeholder(args.size + 2)}"
+        args += [limit.as(::DB::Any), offset.as(::DB::Any)]
 
         col_names = [] of String
         rows = [] of Row
+        read_rows(sql, args, ->(names : Array(String)) { col_names = names; nil }) { |row| rows << row }
+        {col_names, rows}
+      end
 
+      # Yields all rows, without keeping them in memory. `header` is called first,
+      # with the names of the columns.
+      def each_row(table : String, filter : Filter? = nil, sort : Sort? = nil,
+                   match : Hash(String, String?)? = nil, *, header : Array(String) -> Nil, & : Row ->) : Nil
+        sql, args = select_rows(table, filter, sort, match)
+        read_rows(sql, args, header) { |row| yield row }
+      end
+
+      private def select_rows(table, filter, sort, match) : {String, Array(::DB::Any)}
+        selection = selection(table, filter, match)
+        order = selection.order if sort.nil?
+        order = order ? " ORDER BY #{order}" : order_clause(table, sort)
+        quoted = @conn.adapter.quote_ident(table)
+        {"SELECT #{quoted}.* FROM #{quoted}#{selection.sql}#{order}", selection.args}
+      end
+
+      private def read_rows(sql : String, args : Array(::DB::Any), header : Array(String) -> Nil, & : Row ->) : Nil
         @conn.with_connection do |db_conn|
-          db_conn.query(sql, args: all_args) do |rs|
-            col_names = rs.column_names
-            rs.each do
-              row = Row.new(rs.column_count)
-              rs.column_count.times do
-                v = rs.read
-                row << Values.display(v)
-              end
-              rows << row
-            end
+          db_conn.query(sql, args: args) do |rs|
+            header.call(rs.column_names)
+            rs.each { yield Row.new(rs.column_count) { Values.display(rs.read) } }
           end
         end
+      end
 
-        {col_names, rows}
+      # The full-text indexes of a table that prostore manages.
+      def search_indexes(table : String) : Array(Schema::Index)
+        return [] of Schema::Index unless pk_col(table)
+        @conn.with_connection do |db_conn|
+          Drift::SchemaTable.for_table(@conn.adapter, db_conn, table)
+            .select { |row| row.kind == Drift::SchemaTable::KIND_INDEX && row.index_kind == "search" }.map(&.to_index)
+        end
+      rescue
+        [] of Schema::Index
       end
 
       # The values of `label` in the rows whose `column` is one of `values`, by the
@@ -260,11 +277,16 @@ module Prostore
       private def match_clauses(table : String, match : Hash(String, String?), offset : Int32) : {Array(String), Array(::DB::Any)}
         types = portable_types(table)
         live = schema(table).columns.to_h { |column| {column.name, column.type_text} }
+        match_clauses(match, offset) { |name, text| Values.key(text, types[name]?, live[name]? || "") }
+      end
+
+      # The block converts the text to compare a column with.
+      private def match_clauses(match : Hash(String, String?), offset : Int32, & : String, String -> ::DB::Any) : {Array(String), Array(::DB::Any)}
         args = [] of ::DB::Any
         clauses = match.map do |name, text|
           quoted = @conn.adapter.quote_ident(name)
           next "#{quoted} IS NULL" if text.nil?
-          args << Values.key(text, types[name]?, live[name]? || "")
+          args << yield name, text
           "#{quoted} = #{@conn.adapter.placeholder(offset + args.size)}"
         end
         {clauses, args}
@@ -318,29 +340,60 @@ module Prostore
         {} of String => EnumColumn
       end
 
-      private def build_where(table : String, filter : Filter?, match : Hash(String, String?)?) : {String, Array(::DB::Any)}
-        where, args = build_filter_where(filter)
-        return {where, args} if match.nil? || match.empty?
-        clauses, more = match_clauses(table, match, args.size)
-        clauses.unshift("(#{where.lchop(" WHERE ")})") unless where.empty?
-        {" WHERE #{clauses.join(" AND ")}", args + more}
+      # Which rows of a table: `sql` follows its name, `order` is by relevance.
+      private record Selection, sql : String, args : Array(::DB::Any), order : String? = nil
+
+      private def selection(table : String, filter : Filter?, match : Hash(String, String?)?) : Selection
+        args = [] of ::DB::Any
+        clauses = [] of String
+        join = order = nil
+        if filter && filter.index
+          found = full_text(table, filter, args)
+          join, order = found.join, found.order
+          found.condition.try { |condition| clauses << condition }
+        elsif filter
+          contains(filter, args).try { |condition| clauses << condition }
+        end
+        if match && !match.empty?
+          more, values = filter_clauses(table, match, args.size)
+          clauses.concat(more)
+          args.concat(values)
+        end
+        where = " WHERE #{clauses.join(" AND ")}" unless clauses.empty?
+        Selection.new("#{join}#{where}", args, order)
       end
 
-      # Builds the ` WHERE …` fragment (leading space included) and the
-      # corresponding ordered argument list for a filter, or `{"", []}` when
-      # the filter is nil / blank / has no columns to match against.
-      private def build_filter_where(filter : Filter?) : Tuple(String, Array(::DB::Any))
-        empty = {"", [] of ::DB::Any}
-        return empty unless filter
-        return empty if filter.term.empty? || filter.columns.empty?
-
-        like = @conn.adapter.like_operator
-        pattern = "%#{filter.term}%"
-        clauses = filter.columns.map_with_index do |col, i|
-          "#{@conn.adapter.quote_ident(col)} #{like} #{@conn.adapter.placeholder(i + 1)}"
+      private def contains(filter : Filter, args : Array(::DB::Any)) : String?
+        return if filter.term.empty? || filter.columns.empty?
+        clauses = filter.columns.map do |column|
+          args << "%#{filter.term}%"
+          "#{@conn.adapter.quote_ident(column)} #{@conn.adapter.like_operator} #{@conn.adapter.placeholder(args.size)}"
         end
-        args = Array(::DB::Any).new(filter.columns.size, pattern)
-        {" WHERE #{clauses.join(" OR ")}", args}
+        "(#{clauses.join(" OR ")})"
+      end
+
+      private def full_text(table : String, filter : Filter, args : Array(::DB::Any)) : Adapter::SearchSQL
+        index = filter.index || raise Prostore::Error.new("No index to search in")
+        key = pk_col(table) || raise Prostore::Error.new("#{table} needs a primary key to be searched")
+        terms = Query::SearchQuery.parse(filter.term)
+        # Nothing to search for finds nothing, as in `Model.search`.
+        return Adapter::SearchSQL.new(condition: "1 = 0") if terms.empty?
+        search = Query::AST::Search.new(index, key, terms)
+        # The adapter adds each argument before it asks for the placeholder.
+        @conn.adapter.render_search(table, search, args, -> { @conn.adapter.placeholder(args.size) })
+      end
+
+      # Filters come from links, with the value as it is stored, or were typed.
+      private def filter_clauses(table : String, match : Hash(String, String?), offset : Int32) : {Array(String), Array(::DB::Any)}
+        types, enums = portable_types(table), enum_columns(table)
+        live = schema(table).columns.to_h { |column| {column.name, column} }
+        match_clauses(match, offset) do |name, text|
+          converted = live[name]?.try { |column| Values.convert(text, column, types[name]?, enums[name]?) }
+          converted.nil? ? text : converted
+        rescue Values::Invalid
+          # On SQLite a column can hold it anyway. Otherwise nothing is found.
+          Values.key(text, types[name]?, live[name]?.try(&.type_text) || "")
+        end
       end
     end
   end

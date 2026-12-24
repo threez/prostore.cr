@@ -1383,6 +1383,14 @@ record show how you got there and lead back, and so does the back button. Tables
 sorted and filtered, every page has its own address, and `?` lists the keys. The status page shows
 the migrations and changes made outside of prostore.
 
+- **Search** uses the [`search_index`](#search_index-adr-0018) of a table if it has one, best match
+  first. It can be switched to any part of the text, which reads the whole table.
+- **Export CSV** saves all records of a list, with its search, filters and order. NULL is an empty
+  field, an empty text is `""`.
+- **Create backup**, on the status page, downloads a [backup](#backup). It is first written to the
+  directory for temporary files, which needs enough space. On SQLite the whole process waits while
+  it is written, so use `prostore backup` for a large database.
+
 | Option | Default | |
 |---|---|---|
 | `password:` | required | `nil` turns the login off |
@@ -1396,8 +1404,8 @@ the migrations and changes made outside of prostore.
 
 Before you make it available to others:
 
-- Whoever has the password can read and change every row. Changes are written directly to the
-  database, past any checks in your application.
+- Whoever has the password can change every row, past any checks in your application, unless you set
+  `read_only: true`. Either way they can read everything and download the whole database.
 - Use HTTPS. Behind a proxy that sends `X-Forwarded-Proto: https`, the cookie is marked as secure.
 - The proxy must not change the path, and must pass on the `X-Prostore-Admin` header.
 - Without a password, `serve` answers only on this computer. `Handler` does not check this: protect

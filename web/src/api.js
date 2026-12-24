@@ -36,6 +36,36 @@ export async function loadSession() {
   document.title = session.title
 }
 
+// ---- lists ----
+
+// The full-text index to search with, unless `state.in` asks for any part of the text.
+export const searchIndex = (table, state) =>
+  state.in === "text" ? undefined : (table.searchIndexes.find(({ name }) => name === state.in) ?? table.searchIndexes[0])
+
+// The parameters that select and sort the rows of a list.
+export function listParams(table, state) {
+  const { sort, dir, match } = state
+  const index = searchIndex(table, state)
+  const params = [["t", table.name]]
+  if (state.q) {
+    // The last word may not be complete yet, unless it is in quotes.
+    const typing = index && /[\p{L}\p{N}]$/u.test(state.q) && state.q.split('"').length % 2 === 1
+    params.push(["q", typing ? `${state.q}*` : state.q])
+    if (index) params.push(["index", index.name])
+  }
+  if (sort) params.push(["sort", sort], ["dir", dir])
+  for (const [column, value] of match) params.push(...(value === null ? [["fn", column]] : [["fc", column], ["fv", value]]))
+  return params
+}
+
+// Save what a GET endpoint answers as a file.
+export function download(endpoint, params) {
+  const link = document.createElement("a")
+  link.href = `api/${endpoint}?${new URLSearchParams(params)}`
+  link.download = ""
+  link.click()
+}
+
 // ---- structure of the tables ----
 
 export const tables = reactive({ list: [], error: null })

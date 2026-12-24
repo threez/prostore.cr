@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Web interface to browse and edit the database, with `require "prostore/web"`. It can be part of an existing
   `HTTP::Server` or run on its own, and has an optional password. See "Web interface" in the README.
+  It searches with the `search_index` of a table, exports lists as CSV and creates backups to download.
 - `prostore web` serves the same interface from the command line.
 
 ### Changed

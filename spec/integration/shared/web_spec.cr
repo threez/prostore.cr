@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "csv"
 require "../../../src/prostore/web"
 
 # The JSON API of the web interface (ADR-0023).
@@ -42,6 +43,15 @@ private class WebItem < Prostore::Model
   field 15, :tags, Array(Int32)?
   field 16, :owner_id, Int64?
   foreign_key 1, [:owner_id], references: WebOwner
+end
+
+private class WebNote < Prostore::Model
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :title, String
+  field 3, :body, String?
+  field 4, :kind, WebState
+  search_index 1, [:title, :body], language: :english
+  search_index 2, [:title], name: "note_titles"
 end
 
 private class WebClient
@@ -187,6 +197,77 @@ BACKENDS.each do |backend|
         client.json("GET", "rows?t=web_item&fn=owner_id")["total"].should eq(52)
         client.json("GET", "rows?t=web_item&q=item&fc=owner_id&fv=#{owner}&fc=count&fv=2")["total"].should eq(1)
         client.json("GET", "count?t=web_item&fc=owner_id&fv=#{owner}")["count"].should eq(3)
+      end
+    end
+
+    it "searches with a full-text index" do
+      backend.with_connection do |conn|
+        Prostore.migrate(conn, [WebNote] of Prostore::Model.class)
+        client = web_client
+        [{"Moths", "A relay stops"}, {"Relays", "relays and a relay, relayed"}, {"Naming", nil}].each_with_index do |(title, body), index|
+          client.json("POST", "row?t=web_note", {values: {title: title, body: body, kind: index == 1 ? "Done" : "Open"}})
+        end
+        indexes = client.json("GET", "table?t=web_note")["searchIndexes"].as_a
+        indexes.map(&.["columns"]).should eq([["title", "body"], ["title"]])
+        name = indexes[0]["name"].as_s
+
+        keys = ->(query : String) { client.json("GET", "rows?t=web_note&#{query}")["rows"].as_a.map(&.["key"][0].as_s) }
+        # The best match first, unless sorted.
+        keys.call("index=#{name}&q=relay").should eq(["2", "1"])
+        keys.call("index=#{name}&q=relay&sort=id").should eq(["1", "2"])
+        keys.call("index=#{name}&q=relay&fc=kind&fv=Open").should eq(["1"])
+        keys.call("index=#{name}&q=nam*").should eq(["3"])
+        keys.call("index=note_titles&q=relays").should eq(["2"])
+        keys.call("index=#{name}&q=%22a+relay%22+stops").should eq(["1"])
+        keys.call("index=#{name}&q=%22%27)--").should be_empty
+        client.json("GET", "count?t=web_note&index=#{name}&q=relay")["count"].should eq(2)
+        client.json("GET", "rows?t=web_note&index=nope&q=relay", status: 400)
+      end
+    end
+
+    it "filters by typed values" do
+      with_items(backend) do |client|
+        add_item(client, due: "2026-01-02", count: "3")
+        add_item(client, active: "false", state: "done", tier: "0", perms: "1")
+        {"active" => "false", "state" => "done", "tier" => "0", "perms" => "1"}.each do |column, value|
+          client.json("GET", "rows?t=web_item&fc=#{column}&fv=#{value}")["rows"].as_a.map(&.["key"][0]).should eq(["2"])
+        end
+        {"active" => "yes", "due" => "2026-01-02 00:00", "count" => " 3 "}.each do |column, value|
+          client.json("GET", "rows?t=web_item&fc=#{column}&fv=#{URI.encode_www_form(value)}")["rows"].as_a.map(&.["key"][0]).should eq(["1"])
+        end
+      end
+    end
+
+    it "exports the rows of a list as CSV" do
+      with_items(backend) do |client|
+        60.times { |index| add_item(client, title: index == 0 ? %(a "b", c\nd) : "", count: index.to_s) }
+        client.json("GET", "export?t=nope", status: 404)
+        response = client.request("GET", "/api/export?t=web_item&sort=count&dir=desc")
+        response.headers["Content-Type"].should start_with("text/csv")
+        response.headers["Content-Disposition"].should contain("web_item.csv")
+        rows = CSV.parse(response.body)
+        rows.size.should eq(61)
+        title, count, owner = rows[0].index!("title"), rows[0].index!("count"), rows[0].index!("owner_id")
+        {rows[1][count], rows[60][count], rows[60][title], rows[60][owner]}.should eq({"59", "0", %(a "b", c\nd), ""})
+        response.body.lines[1].should contain(%(,"",))
+        CSV.parse(client.request("GET", "/api/export?t=web_item&fc=count&fv=7").body).size.should eq(2)
+      end
+    end
+
+    it "creates a backup to download once" do
+      if backend.name == "postgres" && !Process.find_executable("pg_dump")
+        pending! "pg_dump not in PATH"
+      end
+      with_items(backend, read_only: true, title: "My / app") do |client|
+        client.request("POST", "/api/backup", headers: HTTP::Headers{"Without" => "1"}).status_code.should eq(403)
+        ready = client.json("POST", "backup")
+        ready["name"].as_s.should match(/\AMy-app-\d{8}-\d{6}\.(sqlite3|sql)\z/)
+        response = client.request("GET", "/api/backup?id=#{ready["id"]}")
+        response.headers["Content-Disposition"].should contain(ready["name"].as_s)
+        response.body.bytesize.should eq(ready["size"].as_i)
+        response.body.should contain(backend.name == "postgres" ? "CREATE TABLE" : "SQLite format 3")
+        Dir.exists?(File.join(Dir.tempdir, "prostore-backup-#{ready["id"]}")).should be_false
+        client.json("GET", "backup?id=#{ready["id"]}", status: 404)
       end
     end
 

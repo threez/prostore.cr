@@ -25,10 +25,12 @@ const query = (params) => {
 export const to = {
   home: () => "#/",
   status: () => "#/status",
-  // `state`: page, q, sort, dir, and `match`, a list of [column, text or null]
-  table: (name, { page, q, sort, dir, match = [] } = {}) => {
+  // `state`: page, q, sort, dir, `in` (the name of a full-text index, or "text"
+  // for any part of the text), and `match`, a list of [column, text or null]
+  table: (name, { page, q, in: index, sort, dir, match = [] } = {}) => {
     const params = []
     if (q) params.push(["q", q])
+    if (index) params.push(["in", index])
     for (const [column, value] of match) params.push(value === null ? ["null", column] : ["is", column], ...(value === null ? [] : [["value", value]]))
     if (sort) params.push(["sort", sort])
     if (sort && dir === "desc") params.push(["dir", "desc"])
@@ -55,6 +57,7 @@ function parse(hash) {
     table,
     page: Math.max(1, Number.parseInt(params.get("page"), 10) || 1),
     q: params.get("q") ?? "",
+    in: params.get("in") ?? "",
     sort: params.get("sort") ?? "",
     dir: params.get("dir") === "desc" ? "desc" : "asc",
     match: [

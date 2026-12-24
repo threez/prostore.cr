@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from "vue"
-import { get } from "../api"
+import { api, download, get } from "../api"
 
 const status = ref(null)
 const problem = ref(null)
@@ -13,6 +13,23 @@ async function load() {
   }
 }
 onMounted(load)
+
+const backup = ref(null)
+const backupProblem = ref(null)
+const working = ref(false)
+async function createBackup() {
+  working.value = true
+  backup.value = backupProblem.value = null
+  try {
+    backup.value = await api("POST", "backup")
+    download("backup", { id: backup.value.id })
+  } catch (error) {
+    backupProblem.value = error.message
+  } finally {
+    working.value = false
+  }
+}
+const size = (bytes) => new Intl.NumberFormat(undefined, { style: "unit", unit: bytes < 1e6 ? "kilobyte" : "megabyte", maximumFractionDigits: 1 }).format(bytes / (bytes < 1e6 ? 1e3 : 1e6))
 const time = (text) => text?.replace("T", " ").replace(/(\.\d+)?Z?$/, "") ?? ""
 </script>
 
@@ -53,4 +70,13 @@ const time = (text) => text?.replace("T", " ").replace(/(\.\d+)?Z?$/, "") ?? ""
       </div>
     </section>
   </template>
+  <section>
+    <h2>Backup</h2>
+    <p>Saves the whole database as a file on your computer.</p>
+    <p class="backup">
+      <button type="button" :disabled="working" @click="createBackup">{{ working ? "Creating the backup…" : "Create backup" }}</button>
+      <span v-if="backup" role="status">Created {{ backup.name }}, {{ size(backup.size) }}. The download has started.</span>
+      <span v-if="backupProblem" class="problem" role="alert">{{ backupProblem }}</span>
+    </p>
+  </section>
 </template>

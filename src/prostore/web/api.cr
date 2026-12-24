@@ -37,7 +37,8 @@ module Prostore
       private record Table,
         live : Adapter::LiveTable,
         types : Hash(String, String),
-        enums : Hash(String, Browse::EnumColumn) do
+        enums : Hash(String, Browse::EnumColumn),
+        search : Array(Schema::Index) do
         def key : Array(String)
           live.columns.select(&.primary).map(&.name)
         end
@@ -94,7 +95,7 @@ module Prostore
           return known if known && @schema_until > Time.instant
           source = browser
           loaded = source.tables.to_h do |name|
-            {name, Table.new(source.schema(name), source.portable_types(name), source.enum_columns(name))}
+            {name, Table.new(source.schema(name), source.portable_types(name), source.enum_columns(name), source.search_indexes(name))}
           end
           @schema_until = Time.instant + SCHEMA_TTL
           @schema = loaded
@@ -138,6 +139,7 @@ module Prostore
             json.field "key", table.key
             json.field "label", table.label
             json.field "searchable", table.searchable
+            json.field "searchIndexes", table.search.map { |index| {name: index.name, columns: index.columns} }
             json.field "writable", !@read_only && !system?(name)
             json.field "columns" do
               json.array { table.live.columns.each { |column| describe_column(json, table, column) } }
@@ -200,8 +202,47 @@ module Prostore
         table.column?(name) ? name : raise Failure.new("There is no column #{name}")
       end
 
+      # `q` is searched in all texts, or with the full-text index `index`.
       private def filter(params, table : Table) : Browse::Filter?
-        params["q"]?.presence.try { |term| Browse::Filter.new(term, table.searchable) }
+        term = params["q"]?.presence || return
+        index = params["index"]?.presence.try do |name|
+          table.search.find(&.name.==(name)) || raise Failure.new("There is no search index #{name}")
+        end
+        Browse::Filter.new(term, table.searchable, index)
+      end
+
+      private def sort(params, table : Table) : Browse::Sort?
+        params["sort"]?.presence.try { |column| Browse::Sort.new(known_column(table, column), params["dir"]? == "desc") }
+      end
+
+      # Writes the rows that `rows` shows, but all of them, as CSV. NULL is an empty
+      # field and an empty text is `""`.
+      def export(params : HTTP::Params, response : HTTP::Server::Response) : Nil
+        name, table = table(params)
+        header = ->(columns : Array(String)) do
+          response.content_type = "text/csv; charset=utf-8"
+          response.headers["Content-Disposition"] = Api.attachment("#{name}.csv")
+          csv_row(response, columns)
+        end
+        browser.each_row(name, filter(params, table), sort(params, table), match(params, table), header: header) { |row| csv_row(response, row) }
+      end
+
+      def self.attachment(name : String) : String
+        "attachment; filename=\"#{name.gsub(/[^A-Za-z0-9._-]/, "_")}\"; filename*=UTF-8''#{URI.encode_path_segment(name)}"
+      end
+
+      private def csv_row(io : IO, values : Array) : Nil
+        values.each_with_index do |value, index|
+          io << ',' if index > 0
+          next if value.nil?
+          text = value.scrub
+          if text.empty? || text.matches?(/[",\r\n]|\A\s|\s\z/)
+            io << '"' << text.gsub('"', %("")) << '"'
+          else
+            io << text
+          end
+        end
+        io << "\r\n"
       end
 
       private def count(params) : String
@@ -212,8 +253,7 @@ module Prostore
       private def rows(params) : String
         name, table = table(params)
         page = (params["page"]?.try(&.to_i?) || 1).clamp(1, Int32::MAX // PAGE_SIZE)
-        sort = params["sort"]?.presence.try { |column| Browse::Sort.new(known_column(table, column), params["dir"]? == "desc") }
-        filter, match = filter(params, table), match(params, table)
+        filter, sort, match = filter(params, table), sort(params, table), match(params, table)
         source = browser
         total = source.count(name, filter, match)
         columns, rows = source.fetch_rows(name, PAGE_SIZE, (page - 1) * PAGE_SIZE, filter, sort, match)

@@ -62,6 +62,9 @@ class Book < Prostore::Model
   field 12, :price, BigDecimal?
   field 13, :details, JSON::Any?
   field 14, :cover, Bytes?
+
+  # Full-text search, e.g. `Book.search("compile*")`
+  search_index 1, [:title, :notes], language: :english
 end
 
 class Review < Prostore::Model
@@ -69,6 +72,7 @@ class Review < Prostore::Model
   field 2, :book_id, Int64
   field 3, :stars, Int32
   field 4, :body, String
+  search_index 1, [:body], language: :english
   foreign_key 1, [:book_id], references: Book, on_delete: :cascade
 end
 
@@ -135,6 +139,14 @@ begin
   grace = Author.new
   grace.name = "Grace Hopper"
   grace.save
+  topics = [
+    "The compiler learns to optimize loops, and the first program runs twice as fast.",
+    "A moth in relay 70 stops the machine. The debugging took all night.",
+    "How subroutines were collected in a notebook, long before there were libraries.",
+    "Compiling a program from words instead of numbers: nobody believed it would work.",
+    "Letters about naming variables, and why dates need four digits.",
+    "Nanoseconds, explained with pieces of wire that students could take home.",
+  ]
   Book.insert_all((1..120).map do |number|
     book = Book.new
     book.title = "Compiler Diary, Volume #{number}"
@@ -143,6 +155,7 @@ begin
     book.tier = BookTier::Silver
     book.perms = BookPerms::Read
     book.pages = 100 + number * 7 % 90
+    book.notes = topics[number % topics.size] if number % 4 != 0
     book.author_id = grace.id
     book.publisher_id = press.id
     book
