@@ -29,7 +29,10 @@ function loaded(answer) {
   if (route.value.page > last) return change({ page: last })
   if (restored) return
   restored = true
-  nextTick(() => scrollTo(0, view?.scroll ?? 0))
+  nextTick(() => {
+    scrollTo(0, view?.scroll ?? 0)
+    document.querySelector(".sheet .rows")?.scrollTo(...(view?.rows ?? [0, 0]))
+  })
 }
 
 async function remove() {

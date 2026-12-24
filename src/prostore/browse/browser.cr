@@ -85,6 +85,27 @@ module Prostore
         {col_names, rows}
       end
 
+      # The values of `label` in the rows whose `column` is one of `values`, by the
+      # value of `column`.
+      def labels(table : String, column : String, values : Array(String), label : String) : Hash(String, String)
+        result = {} of String => String
+        return result if values.empty?
+        adapter = @conn.adapter
+        type = schema(table).columns.find(&.name.==(column)).try(&.type_text) || ""
+        portable = portable_types(table)[column]?
+        args = values.map { |text| Values.key(text, portable, type).as(::DB::Any) }
+        placeholders = args.map_with_index { |_, index| adapter.placeholder(index + 1) }.join(", ")
+        sql = "SELECT #{adapter.quote_ident(column)}, #{adapter.quote_ident(label)} FROM #{adapter.quote_ident(table)} " \
+              "WHERE #{adapter.quote_ident(column)} IN (#{placeholders})"
+        @conn.with_connection do |db_conn|
+          db_conn.query_each(sql, args: args) do |rs|
+            key, text = Values.display(rs.read), Values.display(rs.read)
+            result[key] = text if key && text
+          end
+        end
+        result
+      end
+
       # Without an order, pages can repeat or skip rows.
       private def order_clause(table : String, sort : Sort?) : String?
         columns = key_columns(table)

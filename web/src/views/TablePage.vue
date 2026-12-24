@@ -25,7 +25,8 @@ watch(() => props.route, load, { immediate: true })
 </script>
 
 <template>
-  <p v-if="problem" class="problem" role="alert">{{ problem }}. <RouteLink :to="to.home()" fresh>Show all tables</RouteLink></p>
+  <h1 v-if="problem">{{ route.table }}</h1>
+  <p v-if="problem" class="empty" role="alert">{{ problem }}. <RouteLink :to="to.home()" fresh>Show all tables</RouteLink></p>
   <template v-else-if="table?.name === route.table">
     <TableView v-if="route.name === 'table'" :key="route.pos" :table="table" :route="route" />
     <RecordView v-else :key="`${route.pos} ${route.hash}`" :table="table" :route="route" />

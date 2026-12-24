@@ -249,6 +249,41 @@ test("follows references and finds the way back", async () => {
   await heading("book 2 On Computable Numbers")
 })
 
+test("keeps a long trail readable", async () => {
+  await page.setViewport({ width: 700, height: 700 })
+  await login("#/t/review/r/1")
+  await heading("review 1 Ahead of its time.")
+  for (let round = 0; round < 3; round++) {
+    await page.locator(`${field("book_id")} .reference`).click()
+    await until(() => text(".sheet h1"), (words) => words.startsWith("book 1"))
+    await page.locator(".incoming .reference").click()
+    await page.locator("tbody .key").click()
+    await heading("review 1 Ahead of its time.")
+  }
+  const tabs = await page.$$eval(".trail li", (all) => all.map((tab) => tab.getBoundingClientRect()).map(({ width, right }) => ({ width, right })))
+  assert.equal(tabs.length, 11)
+  assert.ok(tabs.every(({ width }) => width > 60))
+  assert.ok(tabs.at(-1).right <= 700)
+})
+
+test("names references in a list, and returns to the same place in it", async () => {
+  await login("#/t/book?page=2")
+  await page.waitForSelector("tbody tr")
+  assert.equal((await column("author_id"))[5], "3 Grace Hopper")
+  const row = "tbody tr:nth-child(45)"
+  await page.$eval(row, (element) => element.scrollIntoView())
+  const top = () => page.$eval(".rows", (rows) => rows.scrollTop)
+  const before = await top()
+  assert.ok(before > 500)
+  // The names of the columns stay in view.
+  assert.ok(await page.$eval("th", (cell) => cell.getBoundingClientRect().top > 100))
+  await page.$eval(`${row} .key`, (link) => link.click())
+  await page.waitForSelector(".record")
+  await page.goBack()
+  await page.waitForSelector(row)
+  await until(top, before)
+})
+
 test("starts the trail of a shared link with the table", async () => {
   await login("#/t/review/r/1")
   await heading("review 1 Ahead of its time.")
@@ -296,7 +331,7 @@ test("asks before unsaved changes are lost", async () => {
   await sees("dialog h2", "Leave without saving?")
   await clickText("Leave", "dialog .buttons .danger")
   await heading("author")
-  assert.deepEqual(await column("bio").then((bios) => bios[1]), "null")
+  await until(() => column("bio").then((bios) => bios[1]), "null")
 })
 
 test("creates and deletes a record from the other side of a reference", async () => {

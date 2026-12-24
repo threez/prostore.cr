@@ -124,6 +124,7 @@ BACKENDS.each do |backend|
         shown = client.json("GET", "row?t=web_item&k=#{id}")
         shown["label"].should eq("first")
         shown["labels"].should eq(["Ada"])
+        client.json("GET", "rows?t=web_item")["labels"].should eq([{owner => "Ada"}])
         values = shown["values"].as_h.reject("id")
         values["big"].should eq("9007199254740993")
         values["blob"].should eq("00ff")

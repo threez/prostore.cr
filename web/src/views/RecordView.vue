@@ -148,7 +148,7 @@ async function save() {
 
 async function remove() {
   if (creating || !props.table.writable || !saved.value) return
-  if (!(await ask({ title: `Delete ${name.value}?`, text: "This cannot be undone.", yes: "Delete", danger: true }))) return
+  if (!(await ask({ title: `Delete ${name.value}?`, text: `${label.value ? `“${label.value}” will be deleted. ` : ""}This cannot be undone.`, yes: "Delete", danger: true }))) return
   try {
     await api("DELETE", "row", rowParams(props.table.name, props.route.key))
     setGuard(null)

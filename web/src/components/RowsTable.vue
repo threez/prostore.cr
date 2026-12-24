@@ -113,6 +113,13 @@ const linkOf = (row, column) => {
   return target.key ? to.record(target.table, target.key) : to.table(target.table, { match: target.match })
 }
 
+// What the referenced record is called.
+const labelOf = (row, position) => {
+  const index = props.table.references.indexOf(references.value[columns.value[position].name])
+  return result.value.labels[index]?.[row.cells[position]]
+}
+const alignRight = (column) => isNumber(column) && !references.value[column.name]
+
 const choose = (row) => row?.key && emit("choose", row, result.value.columns)
 
 function key(event) {
@@ -166,7 +173,7 @@ defineExpose({
       <thead>
         <tr>
           <th
-            v-for="column in columns" :key="column.name" :class="{ number: isNumber(column) }"
+            v-for="column in columns" :key="column.name" :class="{ number: alignRight(column) }"
             :aria-sort="state.sort === column.name ? (state.dir === 'desc' ? 'descending' : 'ascending') : undefined"
           >
             <button type="button" :title="column.type" @click="sortBy(column.name)">
@@ -180,14 +187,14 @@ defineExpose({
           v-for="(row, index) in result.rows" :key="row.key?.join() ?? index" :class="{ focused: index === focused, closed: !row.key }"
           @click="focused = index; choose(row)"
         >
-          <td v-for="(value, position) in row.cells" :key="position" :class="{ number: isNumber(columns[position]), null: value === null }">
+          <td v-for="(value, position) in row.cells" :key="position" :class="{ number: alignRight(columns[position]), null: value === null }">
             <RouteLink v-if="!picking && row.key && columns[position].primary" :to="to.record(table.name, row.key)" class="key">
               {{ display(columns[position], value) }}
             </RouteLink>
             <RouteLink v-else-if="!picking && linkOf(row, columns[position])" :to="linkOf(row, columns[position])" class="reference">
-              {{ display(columns[position], value) }}
+              {{ display(columns[position], value) }} {{ labelOf(row, position) }}
             </RouteLink>
-            <template v-else>{{ display(columns[position], value) }}</template>
+            <template v-else>{{ display(columns[position], value) }} {{ labelOf(row, position) }}</template>
           </td>
         </tr>
       </tbody>

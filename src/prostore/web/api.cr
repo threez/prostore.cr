@@ -218,6 +218,7 @@ module Prostore
         total = source.count(name, filter, match)
         columns, rows = source.fetch_rows(name, PAGE_SIZE, (page - 1) * PAGE_SIZE, filter, sort, match)
         key = table.key.compact_map { |column| columns.index(column) }
+        labels = references(name, table).map { |reference| labels_in_list(reference, columns, rows) }
 
         JSON.build do |json|
           json.object do
@@ -225,11 +226,22 @@ module Prostore
             json.field "page", page
             json.field "pageSize", PAGE_SIZE
             json.field "columns", columns
+            # For each reference, what the referenced rows are called, by key.
+            json.field "labels", labels
             json.field "rows" do
               json.array { rows.each { |row| row_in_list(json, row, key) } }
             end
           end
         end
+      end
+
+      private def labels_in_list(reference : Reference, columns : Array(String), rows : Array(Browse::Row)) : Hash(String, String)?
+        return unless reference.columns.size == 1
+        label = schema[reference.target].label || return
+        index = columns.index(reference.columns.first) || return
+        values = rows.compact_map(&.[index]).uniq!
+        browser.labels(reference.target, reference.target_columns.first, values, label)
+          .compact_map { |key, text| short(text).try { |shown| {key.scrub, shown} } }.to_h
       end
 
       private def row_in_list(json : JSON::Builder, row : Browse::Row, key : Array(Int32)) : Nil

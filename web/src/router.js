@@ -144,7 +144,8 @@ export async function open(hash, { fresh = false } = {}) {
   if (hash === current.value.hash) return
   if (!(await mayLeave())) return
   const { pos, trail, label, name } = current.value
-  patchState({ view: { scroll: scrollY, ...history.state.view } })
+  const rows = document.querySelector(".sheet .rows")
+  patchState({ view: { ...history.state.view, scroll: scrollY, rows: rows && [rows.scrollLeft, rows.scrollTop] } })
   const from = { pos, hash: current.value.hash, label }
   const next = fresh || ["home", "status", "missing"].includes(name) ? [] : [...trail, from]
   history.pushState({ pos: pos + 1, trail: next }, "", hash)
