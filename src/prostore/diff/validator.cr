@@ -214,11 +214,24 @@ module Prostore
         end
       end
 
+      # The renames of this migration: old name => new name.
+      private def column_renames(definition : Schema::Definition,
+                                 rows : Array(Drift::SchemaTable::Row)) : Hash(String, String)
+        renames = {} of String => String
+        rows.each do |row|
+          next unless row.kind == Drift::SchemaTable::KIND_COLUMN
+          name = definition.fields.find { |field| field.tag == row.tag }.try(&.name)
+          renames[row.current_name] = name if name && name != row.current_name
+        end
+        renames
+      end
+
       private def validate_index_changes(definition : Schema::Definition,
                                          rows : Array(Drift::SchemaTable::Row)) : Nil
         existing = rows.select { |row| row.kind == Drift::SchemaTable::KIND_INDEX }
           .to_h { |row| {row.tag, row} }
         desired = definition.indexes.to_h { |idx| {idx.tag, idx} }
+        renames = column_renames(definition, rows)
 
         desired.each do |tag, idx|
           row = existing[tag]?
@@ -252,12 +265,12 @@ module Prostore
             )
           end
 
-          stored_where = row.index_where_sql
-          if stored_where != idx.where_sql
+          stored_where = row.index_where_sql.try { |sql| Schema::Condition.rename(sql, renames) }
+          unless Schema::Condition.same?(stored_where, idx.where_sql)
             raise Prostore::SchemaError.new(
               "Index tag #{tag} on #{definition.table_name}: WHERE clause changed " \
               "(#{stored_where.inspect} → #{idx.where_sql.inspect}) — definition change " \
-              "requires a new tag (ADR-0005)."
+              "requires a new tag (ADR-0005). After renaming a field, use its new name in `where:`."
             )
           end
         end

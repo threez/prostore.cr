@@ -33,6 +33,7 @@ Rules:
 - Removed indexes use `reserved_index` and the tag may never be reused.
 - An index that references a `reserved` field (per ADR-0002) is a compile-time error. A field cannot be reserved while a non-reserved index references it; the user must reserve the index first.
 - Index definition changes (column set, uniqueness, partial predicate) require a new tag. The old index is reserved. This mirrors ADR-0003 for columns: there are no in-place definition changes.
+- An index follows a renamed field and keeps its tag. The declaration uses the new name, also in the partial predicate. The library renames the columns in the stored predicate and compares it with the declared one. Column names count as equal with or without quotes; any other difference is a definition change.
 - Backend-specific creation strategy (`CREATE INDEX CONCURRENTLY` on Postgres for non-trivial sizes) is chosen by the library, not by the user. The DSL stays portable.
 
 ## Consequences
