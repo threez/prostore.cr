@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Drift detection notices an index whose columns or `where:` condition were changed outside of prostore. Before, only a
+  changed `UNIQUE` flag was noticed. On PostgreSQL, a condition that was replaced by another one is still not noticed.
+- An index that was renamed outside of prostore is renamed back. Before, it was created a second time.
+
 ## [0.11.0] - 2026-12-24
 
 ### Changed

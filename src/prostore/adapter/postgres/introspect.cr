@@ -73,12 +73,15 @@ module Prostore
         def indexes(executor : Prostore::Adapter::Base::Executor, table : String) : Array(LiveIndex)
           out = [] of LiveIndex
           executor.query_each(<<-SQL, table) do |rs|
-            SELECT i.relname AS index_name, ix.indisunique, am.amname,
-                   array_to_string(array(SELECT a.attname FROM pg_attribute a
-                                         WHERE a.attrelid = t.oid AND a.attnum = ANY(ix.indkey)
-                                         ORDER BY array_position(ix.indkey, a.attnum)), ',') AS cols,
+            SELECT i.relname AS index_name, ix.indisunique,
+                   (SELECT string_agg(COALESCE(a.attname::text, '#{LiveIndex::EXPRESSION}'), ',' ORDER BY key.position)
+                    FROM unnest(ix.indkey) WITH ORDINALITY AS key(attnum, position)
+                    LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = key.attnum) AS cols,
                    pg_get_expr(ix.indpred, ix.indrelid) AS predicate,
-                   ix.indisprimary
+                   am.amname = 'btree' AND ix.indisvalid AND ix.indexprs IS NULL
+                     AND ix.indnkeyatts = ix.indnatts AND NOT (0 <> ANY(ix.indoption))
+                     AND NOT EXISTS (SELECT 1 FROM pg_opclass o
+                                     WHERE o.oid = ANY(ix.indclass) AND NOT o.opcdefault) AS plain
             FROM pg_class t
             JOIN pg_index ix ON ix.indrelid = t.oid
             JOIN pg_class i ON i.oid = ix.indexrelid
@@ -87,14 +90,13 @@ module Prostore
             SQL
             name = rs.read(String)
             uniq = rs.read(Bool)
-            _amname = rs.read(String)
             cols_str = rs.read(String)
             predicate = rs.read(String?)
-            _pk = rs.read(Bool)
+            plain = rs.read(Bool)
 
             cols = cols_str.split(',').reject(&.empty?)
             out << LiveIndex.new(
-              name: name, columns: cols, unique: uniq, where_sql: predicate,
+              name: name, columns: cols, unique: uniq, where_sql: predicate, plain: plain,
             )
           end
           out
