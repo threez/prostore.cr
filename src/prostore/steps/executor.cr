@@ -292,10 +292,10 @@ module Prostore
       private def rename_in_indexes(adapter, executor, step : Kind::RenameColumn) : Nil
         Drift::SchemaTable.for_table(adapter, executor, step.table_name).each do |row|
           next unless row.kind == Drift::SchemaTable::KIND_INDEX
-          columns = row.index_columns
-          next unless columns && columns.includes?(step.from_name)
-          columns = columns.map { |name| name == step.from_name ? step.to_name : name }
-          Drift::SchemaTable.upsert(adapter, executor, row.copy_with(index_columns: columns))
+          columns = row.index_columns.try(&.map { |name| name == step.from_name ? step.to_name : name })
+          where = row.index_where_sql.try { |sql| Schema::Condition.rename(sql, {step.from_name => step.to_name}) }
+          next if columns == row.index_columns && where == row.index_where_sql
+          Drift::SchemaTable.upsert(adapter, executor, row.copy_with(index_columns: columns, index_where_sql: where))
         end
       end
 

@@ -935,9 +935,8 @@ field 2, :handle, String   # was :email; tag 2 unchanged
 ```
 
 One step: `ALTER TABLE users RENAME COLUMN email TO handle`. Data is preserved.
-Indexes and foreign keys on the field follow; use the new name in their declarations and
-keep their tags. The condition of a partial index is the exception: reserve the tag and
-declare the index with a new one. SQLite builds a search index again.
+Indexes and foreign keys on the field follow; use the new name in their declarations, also
+in the `where:` of a partial index, and keep their tags. SQLite builds a search index again.
 
 ### Remove a field
 

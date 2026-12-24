@@ -1,6 +1,7 @@
 require "./schema/enum_member"
 require "./schema/field"
 require "./schema/index"
+require "./schema/condition"
 require "./schema/foreign_key"
 require "./schema/query"
 

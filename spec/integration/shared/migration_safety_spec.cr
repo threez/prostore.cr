@@ -146,6 +146,48 @@ private class MsIndexOther < Prostore::Model
   json_index 3, :body, :k
 end
 
+private class MsPartialA < Prostore::Model
+  table_name "ms_partial"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :name, String
+  field 3, :a, Int64
+  field 4, :b, Int64
+  field 5, :state, String
+  index 1, [:name], unique: true, name: "ms_partial_name", where: SQL.expr("a > 0 AND b = 0 AND state <> 'state'")
+end
+
+# Swaps two names, and uses a keyword as the new name of the third.
+private class MsPartialRenamed < Prostore::Model
+  table_name "ms_partial"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :name, String
+  field 3, :b, Int64
+  field 4, :a, Int64
+  field 5, :order, String
+  index 1, [:name], unique: true, name: "ms_partial_name", where: SQL.expr(%(b > 0 AND a = 0 AND "order" <> 'state'))
+end
+
+private class MsPartialIndexRenamed < Prostore::Model
+  table_name "ms_partial"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :name, String
+  field 3, :b, Int64
+  field 4, :a, Int64
+  field 5, :order, String
+  index 1, [:name], unique: true, name: "ms_partial_other", where: SQL.expr(%(b > 0 AND a = 0 AND "order" <> 'state'))
+end
+
+# Still has the condition from before the renames.
+private class MsPartialStale < Prostore::Model
+  table_name "ms_partial"
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :name, String
+  field 3, :b, Int64
+  field 4, :a, Int64
+  field 5, :state, String
+  index 1, [:name], unique: true, name: "ms_partial_name", where: SQL.expr("a > 0 AND b = 0 AND state <> 'state'")
+end
+
 private class MsDefaultA < Prostore::Model
   table_name "ms_default"
   field 1, :id, Int64, primary: true, auto_increment: true
@@ -327,6 +369,37 @@ BACKENDS.each do |backend|
         conn.exec("DROP INDEX ms_custom")
         ms_migrate(conn, MsIndexRenamed)
         conn.adapter.introspect_table("ms_index").indexes.find!(&.name.==("ms_custom")).columns.should eq(["b"])
+      end
+    end
+
+    it "follows renamed columns in the condition of a partial index" do
+      backend.with_connection do |conn|
+        ms_migrate(conn, MsPartialA)
+        expect_raises(Prostore::SchemaError, /Index tag 1 on ms_partial: WHERE clause changed/) do
+          ms_migrate(conn, MsPartialStale)
+        end
+        2.times { ms_migrate(conn, MsPartialRenamed) }
+        backend.query_one(conn, "SELECT COUNT(*) FROM prostore_migration", as: Int64).should eq(2)
+
+        insert = ->(b : Int32, a : Int32) do
+          conn.exec(%(INSERT INTO ms_partial (name, b, a, "order") VALUES ('n', #{b}, #{a}, 'x')))
+        end
+        check = -> do
+          conn.exec("DELETE FROM ms_partial")
+          insert.call(1, 0)
+          insert.call(0, 1)
+          insert.call(0, 1)
+          expect_raises(Exception, /unique/i) { insert.call(1, 0) }
+        end
+        check.call
+        # The stored definition is used to create a dropped index again.
+        conn.exec("DROP INDEX ms_partial_name")
+        conn.exec("DELETE FROM ms_partial")
+        ms_migrate(conn, MsPartialRenamed)
+        check.call
+        ms_migrate(conn, MsPartialIndexRenamed)
+        check.call
+        conn.adapter.introspect_table("ms_partial").indexes.map(&.name).should eq(["ms_partial_other"])
       end
     end
 
