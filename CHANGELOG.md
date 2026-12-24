@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
 ### Changed
 
 - If a field is renamed, the `where:` of a partial index must use the new name in the same migration. Before, the old
