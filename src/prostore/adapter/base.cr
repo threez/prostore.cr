@@ -101,11 +101,51 @@ module Prostore
         false
       end
 
+      # Like `DB::Connection#transaction`. But if BEGIN, COMMIT or ROLLBACK fails,
+      # crystal-db considers the transaction open forever, and gives the connection
+      # back to the pool like that. SQLite then really has it open still, and
+      # everything that is written later gets lost.
+      #
+      # If the block has raised, that error is reported and not the one of ROLLBACK.
+      def transaction(conn : DB::Connection, & : DB::Transaction -> T) : T? forall T
+        opened = nil.as(DB::Transaction?)
+        cause = nil.as(Exception?)
+        begin
+          conn.transaction do |tx|
+            opened = tx
+            begin
+              yield tx
+            rescue ex
+              cause = ex unless ex.is_a?(DB::Rollback)
+              raise ex
+            end
+          end
+        rescue ex
+          if tx = opened
+            unless tx.closed?
+              discard_transaction(conn)
+              tx.close
+            end
+          else
+            conn.release_from_transaction
+          end
+          raise cause || ex
+        end
+      end
+
+      # Roll back after COMMIT or ROLLBACK has failed. The database may have done
+      # it already.
+      protected def discard_transaction(conn : DB::Connection) : Nil
+        conn.exec("ROLLBACK")
+      rescue
+        # The error before this one gets reported
+      end
+
       # Run the block in a transaction that at most one process at a time can
       # hold. The runner plans migrations in it.
       def exclusive_transaction(conn : DB::Connection, & : DB::Connection -> T) : T forall T
         result = nil
-        conn.transaction do |tx|
+        transaction(conn) do |tx|
           lock_exclusively(tx.connection)
           result = yield tx.connection
         end
@@ -115,7 +155,7 @@ module Prostore
       # Run the block, which writes, in a transaction. The runner uses it for the
       # steps of a migration.
       def write_transaction(conn : DB::Connection, & : DB::Connection -> _) : Nil
-        conn.transaction { |tx| yield tx.connection }
+        transaction(conn) { |tx| yield tx.connection }
       end
 
       # Called at the start of a transaction that will write. Databases that lock
