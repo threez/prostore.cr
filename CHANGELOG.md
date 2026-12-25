@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A program that calls `Prostore.setup` or `Prostore.migrate` but has no model yet compiles. Before, it failed with
+  "undefined method 'prostore_schema'".
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

@@ -79,6 +79,40 @@ module Prostore
       @__prostore_loaded.try(&.add(name))
     end
 
+    # What `inherited` defines for each model. Without these, a program that has
+    # no model does not compile, because the runner calls them on any model.
+
+    # :nodoc:
+    def self.prostore_table_name : String
+      __prostore_abstract(String)
+    end
+
+    # :nodoc:
+    def self.prostore_schema : Schema::Definition
+      __prostore_abstract(Schema::Definition)
+    end
+
+    # :nodoc:
+    def self.prostore_fingerprint : String
+      __prostore_abstract(String)
+    end
+
+    # :nodoc:
+    def self.__prostore_run_backfill(adapter : Adapter::Base,
+                                     executor : Adapter::Base::Executor,
+                                     tag : Int32,
+                                     columns : Hash(String, String)) : Nil
+      __prostore_abstract(Nil)
+    end
+
+    # Always raises. The compiler must not notice, or it cannot tell the types of
+    # the code that uses the result.
+    private def self.__prostore_abstract(type : T.class) : T forall T
+      Array(T).new.first do
+        raise Prostore::Error.new("#{self} is not a table: inherit from it and declare the fields there")
+      end
+    end
+
     # Per-subclass accumulators set up here, and the `macro finished` that
     # synthesizes the schema struct. Nested inside `inherited` so it fires
     # per-subclass (the pattern verified in the macro spike).
