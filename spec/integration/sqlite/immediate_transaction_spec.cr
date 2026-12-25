@@ -53,3 +53,28 @@ describe "SQLite: immediate transactions" do
     end
   end
 end
+
+describe "SQLite: transactions that end by themselves" do
+  it "saves what is written after a commit that failed" do
+    with_two_connections(timeout: 0) do |conn, other|
+      conn.exec("CREATE TABLE late (id INTEGER PRIMARY KEY, item INTEGER REFERENCES im_item (id) DEFERRABLE INITIALLY DEFERRED)")
+      expect_raises(Exception, "FOREIGN KEY") { conn.transaction { conn.exec("INSERT INTO late VALUES (1, 99)") } }
+      conn.exec("INSERT INTO im_item (name) VALUES ('a')")
+      other.scalar("SELECT COUNT(*) FROM im_item").should eq(1)
+      other.exec("INSERT INTO im_item (name) VALUES ('b')")
+    end
+  end
+
+  it "reports the error for which SQLite rolled back, and stays usable" do
+    with_two_connections(timeout: 0) do |conn, other|
+      conn.exec("INSERT INTO im_item (id, name) VALUES (1, 'a')")
+      2.times do
+        expect_raises(Exception, "UNIQUE") do
+          conn.transaction { conn.exec("INSERT OR ROLLBACK INTO im_item (id, name) VALUES (1, 'b')") }
+        end
+      end
+      conn.transaction { conn.exec("INSERT INTO im_item (name) VALUES ('c')") }
+      other.scalar("SELECT COUNT(*) FROM im_item").should eq(2)
+    end
+  end
+end

@@ -36,6 +36,32 @@ BACKENDS.each do |backend|
       end
     end
 
+    it "stays usable after a commit that fails" do
+      with_accounts(backend) do |conn|
+        conn.exec("CREATE TABLE tx_late (id INTEGER PRIMARY KEY, account BIGINT REFERENCES tx_account (id) DEFERRABLE INITIALLY DEFERRED)")
+        committed = false
+        {false, true, false}.each do |immediate|
+          expect_raises(Exception, /foreign key/i) do
+            conn.transaction(immediate: immediate) do
+              conn.on_commit { committed = true }
+              tx_account("lost")
+              # Is only checked by COMMIT
+              conn.exec("INSERT INTO tx_late VALUES (1, 99)")
+            end
+          end
+        end
+        conn.in_transaction?.should be_false
+        committed.should be_false
+
+        # Would be lost with a transaction that is still open
+        tx_account("a")
+        conn.transaction { tx_account("b") }
+        expect_raises(Exception, "boom") { conn.transaction { tx_account("c"); raise "boom" } }
+        tx_names.should eq(["a", "b"])
+        conn.scalar("SELECT COUNT(*) FROM tx_late").should eq(0)
+      end
+    end
+
     it "undoes save, update, destroy and raw SQL when the block raises" do
       with_accounts(backend) do |conn|
         kept = tx_account("kept")
