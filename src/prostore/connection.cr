@@ -169,15 +169,18 @@ module Prostore
       scope.commit_hooks << hooks
 
       result = begin
-        (outer_transaction || scope.connection).transaction do |tx|
-          @adapter.lock_for_writing(tx.connection) if immediate && outer_transaction.nil?
-          scope.transactions << tx
-          begin
-            value = yield tx
+        if outer_transaction
+          outer_transaction.transaction do |tx|
+            value = enter_transaction(scope, tx) { yield tx }
             completed = !tx.closed?
             value
-          ensure
-            scope.transactions.pop
+          end
+        else
+          @adapter.transaction(scope.connection) do |tx|
+            @adapter.lock_for_writing(tx.connection) if immediate
+            value = enter_transaction(scope, tx) { yield tx }
+            completed = !tx.closed?
+            value
           end
         end
       ensure
@@ -190,6 +193,15 @@ module Prostore
         outer ? outer.concat(hooks) : hooks.each(&.call)
       end
       result
+    end
+
+    private def enter_transaction(scope : Scope, tx : DB::Transaction, & : -> T) : T forall T
+      scope.transactions << tx
+      begin
+        yield
+      ensure
+        scope.transactions.pop
+      end
     end
 
     # A SQLite URL whose file path is relative (`sqlite3://app.db`), with the

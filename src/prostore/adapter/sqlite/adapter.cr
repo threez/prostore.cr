@@ -114,17 +114,27 @@ module Prostore
           end
         end
 
+        protected def discard_transaction(conn : DB::Connection) : Nil
+          forget_error(conn, "COMMIT")
+          exec_control(conn, "ROLLBACK")
+        rescue SQLite3::Exception
+          # SQLite had already rolled back
+        end
+
         # The driver keeps every statement, and would raise the error of a failed
         # one (such as "database is locked") again when the connection is closed.
         # Resetting the statement clears it.
         private def exec_control(conn : DB::Connection, sql : String) : Nil
           conn.exec(sql)
         rescue ex
-          if conn.is_a?(SQLite3::Connection) && conn.prepared_statements_cache?
-            statement = conn.fetch_or_build_prepared_statement(sql)
-            LibSQLite3.reset(statement) if statement.is_a?(SQLite3::Statement)
-          end
+          forget_error(conn, sql)
           raise ex
+        end
+
+        private def forget_error(conn : DB::Connection, sql : String) : Nil
+          return unless conn.is_a?(SQLite3::Connection) && conn.prepared_statements_cache?
+          statement = conn.fetch_or_build_prepared_statement(sql)
+          LibSQLite3.reset(statement) if statement.is_a?(SQLite3::Statement)
         end
 
         def column_type(portable : String) : String

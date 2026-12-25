@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every node can read and write. It is optional: add the shard [raft](https://github.com/threez/raft.cr) to your
   application and `require "prostore/raft"`. See "Replicated SQLite" in the README.
 
+### Fixed
+
+- After a transaction whose COMMIT failed, for example because of a deferred foreign key, the connection went back to
+  the pool with the transaction still open. On SQLite, later writes then reported success but were lost, and on both
+  databases the next `transaction` failed with "There is an existing transaction in this connection".
+- If SQLite rolls back a transaction by itself, for example because the disk is full, `transaction` raises that error
+  instead of "cannot rollback - no transaction is active".
+
 ## [0.14.0] - 2026-12-25
 
 ### Added
