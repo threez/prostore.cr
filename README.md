@@ -37,9 +37,10 @@ for *why*; this README covers *how*.
 11. [Connection](#connection)
 12. [Web interface](#web-interface)
 13. [Prometheus metrics](#prometheus-metrics)
-14. [Operator CLI](#operator-cli)
-15. [Testing](#testing)
-16. [Architecture](#architecture)
+14. [Replicated SQLite](#replicated-sqlite)
+15. [Operator CLI](#operator-cli)
+16. [Testing](#testing)
+17. [Architecture](#architecture)
 
 ---
 
@@ -1212,6 +1213,8 @@ Prostore.setup("sqlite3://app.db?journal_mode=wal&synchronous=normal&busy_timeou
 
 Whether writes have to wait for each other shows in the [Prometheus metrics](#prometheus-metrics).
 
+To keep the data on several machines, see [Replicated SQLite](#replicated-sqlite).
+
 There is no separate read-replica configuration — all connections share the
 same pool and adapter. WAL is the mechanism that makes concurrent reads safe.
 
@@ -1499,6 +1502,84 @@ prostore_pool_connections{state="in_use"} / ignoring(state) (prostore_pool_max_c
   part of the write, and the share can exceed 1.
 - Writes of other processes are not visible, only the waiting and the errors they cause.
 - With the adapter `:sqlite_service`, the writer is in the service, so its metrics are missing.
+
+---
+
+## Replicated SQLite
+
+Several instances of an application, each with a complete copy of the database, form a cluster with
+[raft.cr](https://github.com/threez/raft.cr) (ADR-0025). **Every instance reads and writes as usual.** Three
+of them survive the loss of one, five the loss of two, without losing a confirmed write.
+
+If all instances run on the same machine, you do not need this: they can
+[share one file](#sqlite-in-production-concurrent-access). PostgreSQL has its own replication.
+
+It is opt-in. Add the shard to your `shard.yml`:
+
+```yaml
+dependencies:
+  raft:
+    github: threez/raft.cr
+    version: ~> 0.5.0
+```
+
+Then open the database with it, on each node with its own `id`:
+
+```crystal
+require "prostore"
+require "prostore/raft"
+
+addresses = {"node-2" => {"10.0.0.2", 7001}, "node-3" => {"10.0.0.3", 7001}}
+
+conn = Prostore::Raft.open("sqlite3:///var/db/app.db",
+  id: "node-1", peers: addresses.keys,
+  transport: Raft::Transport::TCP.new("10.0.0.1", 7001, addresses, cookie: ENV["CLUSTER_SECRET"]),
+  log: Raft::Log::File.new("/var/db/app-raft"))
+conn.start
+conn.wait_until_ready
+Prostore.migrate(conn)
+Prostore.default_connection = conn
+
+Order.new(...).save               # returns once a majority of the nodes has it
+Order.find(1)                     # from the copy of this node
+conn.consistent { Order.find(1) } # sees every write that any node has confirmed before
+```
+
+- A node always sees its own writes. Those of others appear a moment later, unless you use `consistent`.
+- All nodes can call `migrate` at the same time, as [without raft](#concurrent-safety).
+- `conn.node` is the `Raft::Node`, for its metrics and to change the members.
+
+**Writing.** Like SQLite, the cluster has a single writer: its leader gives out the write lock, and a write waits
+up to `busy_timeout` (default 5 s) for it. Each write also waits for the network and the disks of a majority,
+so put many small writes into one transaction, and keep transactions short: they hold up the writers of all
+nodes. More nodes do not make writes faster. `transaction(immediate: true)` asks for the lock at the start,
+see [Transactions](#transactions).
+
+A write can raise one of these. After all but the last, nothing was written:
+
+| `Prostore::Raft::` | |
+|---|---|
+| `Locked` | Other writers had the lock for longer than `busy_timeout` |
+| `Unavailable` | There is no contact to a leader, e.g. as the majority is down. Reading still works |
+| `Conflict` | The transaction lost its lock, e.g. to a change of leader, and was rolled back. Try again |
+| `Unsupported` | The change cannot be replicated, see below |
+| `Uncertain` | No confirmation within `commit_timeout` (default 10 s). It may **still take effect**, so check before you repeat it |
+
+**Limits**
+
+- A table needs a primary key that cannot be NULL. Triggers of your own are refused if they write to a table,
+  as they would run on every node. Those of `search_index` work.
+- Start all nodes with an empty database, or with copies of the same file. Afterwards, only change the
+  database through the cluster: a node whose copy differs stops with `Diverged`. Then delete its database
+  and raft log, and it gets everything from the others.
+- Raft regularly takes a snapshot of the whole database, in memory, and the node does nothing else in that time.
+  This suits databases of up to about 100 MB. For larger ones, raise the `election_timeout_min` and
+  `election_timeout_max` of `config`.
+- A transaction can have up to 64 MB of changes.
+- The nodes authenticate each other with the cookie, but **the connection is not encrypted**. Use a private
+  network or a VPN.
+- SQLite must have the session extension, as the packages of Debian, Ubuntu and FreeBSD do. In-memory databases
+  and the adapter `:sqlite_service` cannot be replicated.
 
 ---
 

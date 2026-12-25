@@ -31,3 +31,7 @@ development_dependencies:
   prometheus:
     github: threez/prometheus.cr
     version: ~> 0.3.0
+  # Only for src/prostore/raft.cr
+  raft:
+    github: threez/raft.cr
+    branch: requests
