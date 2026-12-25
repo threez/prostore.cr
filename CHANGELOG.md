@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Prostore::PrometheusCollector` exports the connection pool, the duration and errors of queries, and how busy the
+  single writer of SQLite is. It is optional: add the shard [prometheus](https://github.com/threez/prometheus.cr) to your
+  application and `require "prostore/prometheus"`. See "Prometheus metrics" in the README.
+
 ### Fixed
 
 - A program that calls `Prostore.setup` or `Prostore.migrate` but has no model yet compiles. Before, it failed with

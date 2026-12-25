@@ -35,12 +35,14 @@ jobs:
         run: |
           crystal build src/prostore.cr --no-codegen
           crystal build src/prostore/web.cr --no-codegen
+          crystal build src/prostore/prometheus.cr --no-codegen
           crystal build src/prostore_cli.cr --no-codegen
 
-      - name: The web interface is opt-in
+      - name: The web interface and the Prometheus collector are opt-in
         run: |
           echo 'require "./src/prostore"
-          {% raise "require \"prostore\" loads the web interface" if Prostore.has_constant?("Web") %}' > opt_in_check.cr
+          {% raise "require \"prostore\" loads the web interface" if Prostore.has_constant?("Web") %}
+          {% raise "require \"prostore\" loads the Prometheus collector" if Prostore.has_constant?("PrometheusCollector") || @top_level.has_constant?("Prometheus") %}' > opt_in_check.cr
           crystal build opt_in_check.cr --no-codegen
           rm opt_in_check.cr
 

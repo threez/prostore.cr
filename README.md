@@ -36,9 +36,10 @@ for *why*; this README covers *how*.
 10. [Drift detection](#drift-detection)
 11. [Connection](#connection)
 12. [Web interface](#web-interface)
-13. [Operator CLI](#operator-cli)
-14. [Testing](#testing)
-15. [Architecture](#architecture)
+13. [Prometheus metrics](#prometheus-metrics)
+14. [Operator CLI](#operator-cli)
+15. [Testing](#testing)
+16. [Architecture](#architecture)
 
 ---
 
@@ -1209,6 +1210,8 @@ concurrent reader connections:
 Prostore.setup("sqlite3://app.db?journal_mode=wal&synchronous=normal&busy_timeout=5000&max_pool_size=10")
 ```
 
+Whether writes have to wait for each other shows in the [Prometheus metrics](#prometheus-metrics).
+
 There is no separate read-replica configuration — all connections share the
 same pool and adapter. WAL is the mechanism that makes concurrent reads safe.
 
@@ -1418,6 +1421,84 @@ Before you make it available to others:
 
 The tables of prostore itself can be viewed but not changed, and the key of an existing record
 cannot be edited.
+
+---
+
+## Prometheus metrics
+
+`Prostore::PrometheusCollector` exports the connection pool, the queries and the writer of SQLite
+(ADR-0024). It is opt-in and needs the shard [prometheus](https://github.com/threez/prometheus.cr)
+and Crystal >= 1.22. Add it to your `shard.yml`:
+
+```yaml
+dependencies:
+  prometheus:
+    github: threez/prometheus.cr
+    version: ~> 0.3.0
+```
+
+Then load the collector explicitly:
+
+```crystal
+require "prostore"
+require "prostore/prometheus"
+require "prometheus/server"
+
+Prostore.setup("sqlite3://app.db")
+
+registry = Prometheus::Registry.new
+registry.register Prostore::PrometheusCollector.new
+
+server = Prometheus::Server.new(registry, port: 9464)
+spawn { server.listen }
+```
+
+| Metric | Labels | |
+|---|---|---|
+| `prostore_pool_connections` | `state` | Connections that are `in_use`, `idle` or `connecting` |
+| `prostore_pool_max_connections` | | `max_pool_size`, 0 means no limit |
+| `prostore_query_duration_seconds` | `operation`, `table` | Histogram of the time in the database, including reading the rows |
+| `prostore_query_errors_total` | `operation`, `table` | Statements that failed |
+| `prostore_sqlite_write_duration_seconds` | | Histogram of how long each write occupied the writer |
+| `prostore_sqlite_lock_wait_seconds` | | Histogram of how long `transaction(immediate: true)` waited for the write lock |
+| `prostore_sqlite_busy_errors_total` | | Statements that failed because the database was locked |
+
+- `operation` is `select`, `insert`, `update`, `delete`, `transaction` or `other`.
+- All SQL on the pool is measured, also that of migrations and `conn.db`. Waiting for a free connection
+  and the work of your application on the rows are not part of the duration.
+- Every series has the label `database`. It is `"default"` unless you name the connections:
+  `PrometheusCollector.new({"main" => conn, "archive" => other})`, or later with `add` and `remove`.
+  Call `remove` before you close a connection that you replace.
+- `buckets:` changes the bounds of the histograms, by default from 0.1 ms to 10 s.
+
+**Queries by table** are off by default. Choose the tables that matter, by model or name, or all models:
+
+```crystal
+Prostore::PrometheusCollector.new(tables: [Order, Customer])
+Prostore::PrometheusCollector.new(tables: :all)
+```
+
+Each table can add about 90 series, 15 for each operation that is used. All other statements have an
+empty `table`, so sums stay the same. A query with joins counts for its main table.
+
+**The writer of SQLite.** Only one connection can write at a time, whatever the size of the pool. A
+write counts from its first statement to the end of its transaction, so long transactions stand out:
+
+```promql
+# Share of the time the writer is busy. Near 1, writes queue up.
+rate(prostore_sqlite_write_duration_seconds_sum[5m])
+
+# 99 % of the queries are faster than this
+histogram_quantile(0.99, sum by (le, operation) (rate(prostore_query_duration_seconds_bucket[5m])))
+
+# Share of the pool in use, if it has a limit
+prostore_pool_connections{state="in_use"} / ignoring(state) (prostore_pool_max_connections > 0)
+```
+
+- Without `immediate: true`, a transaction waits for the lock inside its first write. That time is then
+  part of the write, and the share can exceed 1.
+- Writes of other processes are not visible, only the waiting and the errors they cause.
+- With the adapter `:sqlite_service`, the writer is in the service, so its metrics are missing.
 
 ---
 
