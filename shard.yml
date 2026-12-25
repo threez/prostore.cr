@@ -1,5 +1,5 @@
 name: prostore
-version: 0.14.0
+version: 0.15.0
 
 authors:
   - Vincent Landgraf <vincent@landgrafx.de>
@@ -31,3 +31,7 @@ development_dependencies:
   prometheus:
     github: threez/prometheus.cr
     version: ~> 0.3.0
+  # Only for src/prostore/raft.cr
+  raft:
+    github: threez/raft.cr
+    version: ~> 0.5.0
