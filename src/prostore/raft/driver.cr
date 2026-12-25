@@ -4,7 +4,8 @@ module Prostore
   module Raft
     # :nodoc:
     # What SQLite reported about a statement when it was prepared.
-    record Write, table : String, database : String, trigger : String?
+    # *column* is only set for an UPDATE, *old_rows* also for a DELETE.
+    record Write, table : String, database : String, trigger : String?, column : String?, old_rows : Bool
 
     # :nodoc:
     # A SQLite connection whose transactions are committed by the whole cluster.
@@ -21,7 +22,8 @@ module Prostore
       SQLITE_IGNORE = 2
 
       # The names of tables that need special treatment.
-      private record Catalog, schema_version : Int64, virtual : Set(String), without_key : Set(String) do
+      private record Catalog, schema_version : Int64, virtual : Set(String), without_key : Set(String),
+        uncertain : Set({String, String}), uncertain_parents : Set(String) do
         SHADOW_SUFFIXES = %w[_data _idx _content _docsize _config]
 
         # The tables in which FTS5 stores an index. Every node maintains its own.
@@ -51,16 +53,17 @@ module Prostore
         # Without it, INSERT OR REPLACE skips the triggers of the search index
         SQLite.execute(self, "PRAGMA recursive_triggers = ON")
         SQLite.check self, LibSQLite3.prostore_raft_authorizer(self,
-          ->(context : Void*, action : Int32, table : UInt8*, _column : UInt8*, database : UInt8*, trigger : UInt8*) {
-            context.as(ReplicatedConnection).authorize(action, table, database, trigger)
+          ->(context : Void*, action : Int32, table : UInt8*, column : UInt8*, database : UInt8*, trigger : UInt8*) {
+            context.as(ReplicatedConnection).authorize(action, table, column, database, trigger)
           }, self.as(Void*))
       end
 
-      protected def authorize(action : Int32, table : UInt8*, database : UInt8*, trigger : UInt8*) : Int32
+      protected def authorize(action : Int32, table : UInt8*, column : UInt8*, database : UInt8*, trigger : UInt8*) : Int32
         return SQLITE_OK unless action.in?(SQLITE_DELETE, SQLITE_INSERT, SQLITE_UPDATE)
         if collected = @collected
           collected << Write.new(String.new(table), database.null? ? "" : String.new(database),
-            trigger.null? ? nil : String.new(trigger))
+            trigger.null? ? nil : String.new(trigger),
+            column.null? || action != SQLITE_UPDATE ? nil : String.new(column), action != SQLITE_INSERT)
         end
         action == SQLITE_DELETE && !@defining ? SQLITE_IGNORE : SQLITE_OK
       end
@@ -399,7 +402,21 @@ module Prostore
           if write.table == STATE_TABLE || catalog.without_key.includes?(write.table)
             raise Unsupported.new("Cannot replicate changes of `#{write.table}`: it needs a primary key that cannot be NULL")
           end
+          check_defaults(statement, write)
         end
+      end
+
+      # See `SQLite.loses_defaults?`
+      private def check_defaults(statement : ReplicatedStatement, write : Write) : Nil
+        return if catalog.uncertain.empty?
+        affected = if column = write.column
+                     catalog.uncertain.includes?({write.table, column})
+                   elsif statement.command.matches?(/\bREPLACE\s+INTO\b|\bOR\s+REPLACE\b/i)
+                     catalog.uncertain.any? { |table, _| table == write.table }
+                   end
+        return unless affected || (write.old_rows && catalog.uncertain_parents.includes?(write.table))
+        raise Unsupported.new("Cannot replicate this change of `#{write.table}`: it can set a column to NULL that has a default, " \
+                              "which this version of SQLite does not record reliably. Use SQLite 3.49 or newer, or remove the default")
       end
 
       private def catalog : Catalog
@@ -423,7 +440,22 @@ module Prostore
           rowid = columns.size == 1 && columns.first[0].compare("INTEGER", case_insensitive: true) == 0
           without_key.delete(table) if rowid || columns.all?(&.last)
         end
-        Catalog.new(version, virtual, without_key)
+        uncertain, parents = SQLite.loses_defaults? ? load_uncertain : {Set({String, String}).new, Set(String).new}
+        Catalog.new(version, virtual, without_key, uncertain, parents)
+      end
+
+      # Columns that can be NULL and have another default, and the tables whose
+      # foreign keys can set them to NULL.
+      private def load_uncertain : {Set({String, String}), Set(String)}
+        columns = Set({String, String}).new
+        parents = Set(String).new
+        nullable = "FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND m.sql NOT LIKE 'CREATE VIRTUAL %' " \
+                   "AND c.\"notnull\" = 0 AND c.pk = 0 AND c.dflt_value IS NOT NULL AND upper(c.dflt_value) <> 'NULL'"
+        SQLite.query(self, "SELECT m.name, c.name #{nullable}") { |row| columns << {SQLite.text(row, 0), SQLite.text(row, 1)} }
+        return {columns, parents} if columns.empty?
+        SQLite.query(self, "SELECT f.\"table\" FROM (SELECT m.name AS name, c.name AS col #{nullable}) t, pragma_foreign_key_list(t.name) f " \
+                           "WHERE f.\"from\" = t.col AND 'SET NULL' IN (f.on_delete, f.on_update)") { |row| parents << SQLite.text(row, 0) }
+        {columns, parents}
       end
 
       private def read_sequences : Array({String, Int64})

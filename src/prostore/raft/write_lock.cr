@@ -14,6 +14,8 @@ module Prostore
         getter token : UInt64
         getter signal = Channel(Nil).new(1)
         property seen : Time::Instant
+        # The owner does not want the lock anymore.
+        property? released = false
 
         def initialize(@token)
           @seen = Time.instant
@@ -41,6 +43,7 @@ module Prostore
           when entry.signal.receive
           when timeout({pause, 1.millisecond}.max)
           end
+          return false if entry.released?
         end
       end
 
@@ -56,7 +59,11 @@ module Prostore
       # Gives the lock, or the place in the queue, back.
       def release(token : UInt64) : Nil
         @mutex.synchronize do
-          @queue.reject! { |entry| entry.token == token }
+          if index = @queue.index { |entry| entry.token == token }
+            entry = @queue.delete_at(index)
+            entry.released = true
+            signal(entry)
+          end
           signal_first
         end
       end
@@ -84,9 +91,12 @@ module Prostore
       end
 
       private def signal_first : Nil
-        return unless first = @queue.first?
+        @queue.first?.try { |first| signal(first) }
+      end
+
+      private def signal(entry : Entry) : Nil
         select
-        when first.signal.send(nil)
+        when entry.signal.send(nil)
         else # not picked up yet
         end
       end

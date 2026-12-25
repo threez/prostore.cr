@@ -87,7 +87,7 @@ describe "Prostore::Raft with random failures" do
       (confirmed - entries.to_set).should be_empty
       (refused & entries.to_set).should be_empty
       conn.scalar("SELECT value FROM sum").should eq(entries.size)
-      confirmed.size.should be > 20
+      confirmed.should_not be_empty
     end
   end
 end

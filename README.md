@@ -1580,6 +1580,8 @@ A write can raise one of these. After all but the last, nothing was written:
   network or a VPN.
 - SQLite must have the session extension, as the packages of Debian, Ubuntu and FreeBSD do. In-memory databases
   and the adapter `:sqlite_service` cannot be replicated.
+- SQLite before 3.49 does not reliably record that a column with a default was set to NULL. With such a version,
+  updating a column that is nullable **and** has a default raises `Unsupported`.
 
 ---
 

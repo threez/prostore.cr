@@ -194,6 +194,46 @@ describe "Prostore::Raft writes from a follower" do
     end
   end
 
+  it "replicates rows that are older than a column with a default" do
+    RaftCluster.run do |cluster|
+      conn = cluster.follower.conn
+      conn.exec("CREATE TABLE a (id INTEGER PRIMARY KEY, x TEXT)")
+      conn.exec("INSERT INTO a (x) VALUES ('1'), ('2'), ('3'), ('4'), ('5')")
+      conn.exec("ALTER TABLE a ADD COLUMN size INTEGER NOT NULL DEFAULT 7")
+      conn.exec("ALTER TABLE a ADD COLUMN note TEXT DEFAULT 'none'")
+      conn.exec("UPDATE a SET x = 'one' WHERE id = 1")
+      conn.exec("UPDATE a SET size = 8 WHERE id = 2")
+      conn.exec("DELETE FROM a WHERE id = 3")
+      cluster.should_be_equal
+
+      # Older versions of SQLite would lose this without notice
+      set_null = ["UPDATE a SET note = NULL WHERE id = 4", "INSERT OR REPLACE INTO a (id, note) VALUES (5, NULL)"]
+      set_null.each do |sql|
+        if Prostore::Raft::SQLite.loses_defaults?
+          expect_raises(Prostore::Raft::Unsupported, "Use SQLite 3.49") { conn.exec(sql) }
+        else
+          conn.exec(sql)
+        end
+      end
+      cluster.should_be_equal
+      conn.scalar("SELECT COUNT(*) FROM a WHERE note IS NULL").should eq(Prostore::Raft::SQLite.loses_defaults? ? 0 : 2)
+    end
+  end
+
+  it "stops a node with different data, and says why" do
+    RaftCluster.run do |cluster|
+      leader = cluster.leader
+      leader.conn.exec("CREATE TABLE a (id INTEGER PRIMARY KEY, x TEXT)")
+      leader.conn.exec("INSERT INTO a VALUES (1, 'a')")
+      cluster.should_be_equal
+      other = cluster.follower
+      DB.open("sqlite3://#{other.path}", &.exec("UPDATE a SET x = 'changed'"))
+      leader.conn.exec("UPDATE a SET x = 'b'")
+      RaftCluster.wait("the end of the node") { !other.conn.node.error.nil? }
+      expect_raises(Prostore::Raft::Unavailable, "this copy of the database differs") { other.conn.exec("DELETE FROM a") }
+    end
+  end
+
   it "refuses what cannot be replicated" do
     RaftCluster.run do |cluster|
       conn = cluster.follower.conn

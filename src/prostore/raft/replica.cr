@@ -133,7 +133,7 @@ module Prostore
         when false
           raise Conflict.new("Another node wrote in the meantime. The transaction was rolled back and can be repeated")
         else
-          raise Unavailable.new("Cannot write: there is no contact to a leader") unless attempt.sent?
+          raise Unavailable.new(@node.error ? not_running : "Cannot write: there is no contact to a leader") unless attempt.sent?
           raise Uncertain.new("There was no confirmation within #{@commit_wait}. The transaction may still take effect")
         end
       ensure
@@ -176,11 +176,15 @@ module Prostore
       private def ask(kind : Request, time : Time::Span, & : IO ->) : Bytes?
         @node.request(request(kind) { |io| yield io }, time)
       rescue ex : ::Raft::Error::Shutdown
-        raise Unavailable.new("This node is not running", cause: ex)
+        raise Unavailable.new(not_running, cause: ex)
       rescue ex : ::Raft::Error
         LOGGER.debug { "#{kind} failed: #{ex.message}" }
         sleep ELECTION_PAUSE
         nil
+      end
+
+      private def not_running : String
+        (error = @node.error) ? "This node has stopped because of an error: #{error.message}" : "This node is not running"
       end
 
       private def request(kind : Request, & : IO ->) : Bytes

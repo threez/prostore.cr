@@ -37,18 +37,20 @@ describe Prostore::Raft::WriteLock do
       # Keeps its place although it asks several times
       lock.acquire(token, 1.millisecond).should be_false
       spawn do
-        lock.acquire(token, 5.seconds).should be_true
-        order << token
-        lock.release(token)
+        if lock.acquire(token, 5.seconds)
+          order << token
+          lock.release(token)
+        end
         done.send(nil)
       end
     end
     Fiber.yield
-    lock.release(3_u64) # gives up
+    lock.release(3_u64) # gives up, although it is still waiting
+    done.receive
+    order.should be_empty
     lock.release(1_u64)
-    3.times { done.receive }
-    order.first.should eq(2)
-    order.sort.should eq([2, 3, 4])
+    2.times { done.receive }
+    order.should eq([2, 4])
   end
 
   it "forgets owners that are not heard of" do

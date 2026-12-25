@@ -214,7 +214,7 @@ describe "Prostore::Raft when something fails" do
       add(cluster.leader, "regular")
       RaftCluster.wait("the node to stop") { !node.conn.node.running? }
       node.conn.node.error.should be_a(Prostore::Raft::Diverged)
-      expect_raises(Prostore::Raft::Unavailable, "not running") { add(node, "x") }
+      expect_raises(Prostore::Raft::Unavailable, "this copy of the database differs") { add(node, "x") }
     end
   end
 

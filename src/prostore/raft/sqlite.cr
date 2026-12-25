@@ -14,6 +14,14 @@ lib LibSQLite3
   fun prostore_raft_session_changeset = sqlite3session_changeset(session : ProstoreSession, size : Int32*, data : Void**) : Int32
   fun prostore_raft_session_delete = sqlite3session_delete(session : ProstoreSession) : Void
   fun prostore_raft_apply = sqlite3changeset_apply_v2(db : SQLite3, size : Int32, data : Void*, filter : (Void*, UInt8*) -> Int32, conflict : (Void*, Int32, Void*) -> Int32, context : Void*, rebase : Void**, rebase_size : Int32*, flags : Int32) : Int32
+  fun prostore_raft_change = sqlite3changeset_op(change : Void*, table : UInt8**, columns : Int32*, action : Int32*, indirect : Int32*) : Int32
+  fun prostore_raft_change_old = sqlite3changeset_old(change : Void*, column : Int32, value : Void**) : Int32
+  fun prostore_raft_change_conflict = sqlite3changeset_conflict(change : Void*, column : Int32, value : Void**) : Int32
+  fun prostore_raft_value_type = sqlite3_value_type(value : Void*) : Int32
+  fun prostore_raft_value_int64 = sqlite3_value_int64(value : Void*) : Int64
+  fun prostore_raft_value_double = sqlite3_value_double(value : Void*) : Float64
+  fun prostore_raft_value_blob = sqlite3_value_blob(value : Void*) : UInt8*
+  fun prostore_raft_value_bytes = sqlite3_value_bytes(value : Void*) : Int32
   fun prostore_raft_authorizer = sqlite3_set_authorizer(db : SQLite3, callback : ProstoreAuthorizer, context : Void*) : Int32
   fun prostore_raft_readonly = sqlite3_stmt_readonly(statement : Statement) : Int32
   fun prostore_raft_autocommit = sqlite3_get_autocommit(db : SQLite3) : Int32
@@ -37,8 +45,13 @@ module Prostore
 
       # All foreign key actions are part of the changes already.
       CHANGESETAPPLY_FKNOACTION = 0x0008
+      CHANGESET_DATA            =      1
+      CHANGESET_REPLACE         =      1
       CHANGESET_ABORT           =      2
       DBSTATUS_DEFERRED_FKS     =     10
+      TYPE_INTEGER              =      1
+      TYPE_FLOAT                =      2
+      TYPE_NULL                 =      5
       DESERIALIZE_READONLY      =  4_u32
 
       def execute(db : SQLite3::Connection, sql : String) : Nil
@@ -106,13 +119,65 @@ module Prostore
       def apply(db : SQLite3::Connection, changes : Bytes) : Nil
         conflict = 0
         code = LibSQLite3.prostore_raft_apply(db, changes.size, changes.to_unsafe.as(Void*), nil,
-          ->(context : Void*, kind : Int32, _change : Void*) {
-            context.as(Int32*).value = kind
-            CHANGESET_ABORT
+          ->(context : Void*, kind : Int32, change : Void*) {
+            if kind == CHANGESET_DATA && SQLite.only_unknown_defaults?(change)
+              CHANGESET_REPLACE
+            else
+              context.as(Int32*).value = kind
+              CHANGESET_ABORT
+            end
           }, pointerof(conflict).as(Void*), nil, nil, CHANGESETAPPLY_FKNOACTION)
         return if code == 0
         reason = conflict == 0 ? SQLite3::Exception.new(db).message : "conflict #{conflict}"
         raise Diverged.new("Cannot apply the changes of another node (#{reason}): this copy of the database differs")
+      end
+
+      # Before 3.47 or so, SQLite records NULL as the old value of a column that
+      # was added with a default, if the row was not written since. That does no
+      # harm, as the new values are right. Any other difference does.
+      # :nodoc:
+      def only_unknown_defaults?(change : Void*) : Bool
+        table = Pointer(UInt8).null
+        columns = action = indirect = 0
+        LibSQLite3.prostore_raft_change(change, pointerof(table), pointerof(columns), pointerof(action), pointerof(indirect))
+        (0...columns).all? do |column|
+          old = current = Pointer(Void).null
+          LibSQLite3.prostore_raft_change_old(change, column, pointerof(old))
+          LibSQLite3.prostore_raft_change_conflict(change, column, pointerof(current))
+          old.null? || LibSQLite3.prostore_raft_value_type(old) == TYPE_NULL || same?(old, current)
+        end
+      end
+
+      private def same?(a : Void*, b : Void*) : Bool
+        return false if b.null?
+        type = LibSQLite3.prostore_raft_value_type(a)
+        return false unless type == LibSQLite3.prostore_raft_value_type(b)
+        case type
+        when TYPE_INTEGER then LibSQLite3.prostore_raft_value_int64(a) == LibSQLite3.prostore_raft_value_int64(b)
+        when TYPE_FLOAT   then LibSQLite3.prostore_raft_value_double(a) == LibSQLite3.prostore_raft_value_double(b)
+        else                   content(a) == content(b)
+        end
+      end
+
+      private def content(value : Void*) : Bytes
+        data = LibSQLite3.prostore_raft_value_blob(value)
+        data.null? ? Bytes.empty : Bytes.new(data, LibSQLite3.prostore_raft_value_bytes(value))
+      end
+
+      # Whether this SQLite does so. Setting such a column to NULL then looks like
+      # no change at all.
+      class_getter? loses_defaults : Bool do
+        db = SQLite3::Connection.new(DB::Connection::Options.new, SQLite3::Connection::Options.new)
+        begin
+          execute(db, "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1); ALTER TABLE t ADD COLUMN x DEFAULT 1")
+          recorder = ChangeRecorder.new(db) { true }
+          execute(db, "UPDATE t SET x = NULL")
+          changes = recorder.changes
+          recorder.close
+          changes.empty?
+        ensure
+          db.close
+        end
       end
 
       # A consistent copy of the whole database.

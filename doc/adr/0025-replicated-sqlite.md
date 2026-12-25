@@ -54,6 +54,11 @@ appear twice. SQLite's authorizer reports both when a statement is prepared. It
 also turns off the shortcut for `DELETE` without `WHERE`, which the session
 extension can miss.
 
+**Older versions of SQLite** (seen in 3.46, not in 3.49) record NULL as the old value of a
+column that was added with a default. When applied, this difference is accepted, but no
+other. Setting such a column to NULL is not recorded at all, so it is refused if a test at
+the start shows that SQLite does this.
+
 ## Consequences
 
 - All nodes together write one transaction at a time, and each waits for a
