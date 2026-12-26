@@ -6,6 +6,16 @@ Schema evolution is computed by diffing the desired state against the live
 database, with a protobuf-inspired discipline that makes renames safe and forbids
 in-place type changes.
 
+Beyond models, queries and migrations, it includes:
+
+- [Full-text search](#full-text-search) and [JSON indexes](#json_index-adr-0019) on both databases
+- [Bulk writes](#writing-many-rows) and [nested transactions](#transactions)
+- [Drift detection](#drift-detection) for changes made outside of prostore
+- [Backups](#backup) and an [operator CLI](#operator-cli) with a terminal browser
+- A [web interface](#web-interface) to browse and edit the database (opt-in)
+- [Prometheus metrics](#prometheus-metrics) (opt-in)
+- [Replicated SQLite](#replicated-sqlite) on several nodes with Raft (opt-in)
+
 The architectural decisions are recorded in [`doc/adr/`](doc/adr/). Read those
 for *why*; this README covers *how*.
 
@@ -35,12 +45,14 @@ for *why*; this README covers *how*.
 9. [Migration system](#migration-system)
 10. [Drift detection](#drift-detection)
 11. [Connection](#connection)
-12. [Web interface](#web-interface)
-13. [Prometheus metrics](#prometheus-metrics)
-14. [Replicated SQLite](#replicated-sqlite)
-15. [Operator CLI](#operator-cli)
-16. [Testing](#testing)
-17. [Architecture](#architecture)
+12. [Backup](#backup)
+13. [Web interface](#web-interface)
+14. [Prometheus metrics](#prometheus-metrics)
+15. [Replicated SQLite](#replicated-sqlite)
+16. [Operator CLI](#operator-cli)
+17. [Testing](#testing)
+18. [Architecture](#architecture)
+19. [Development](#development)
 
 ---
 
@@ -1601,6 +1613,9 @@ prostore drift check
 
 # Abort a stuck in-progress migration (does NOT revert completed steps)
 prostore migrate abort 42
+
+# Write a backup, see "Backup" for the placeholders
+prostore backup /var/backups/app_%Y%m%d_%H%M%S.db
 
 # Browse and edit the database in the terminal
 prostore browse
