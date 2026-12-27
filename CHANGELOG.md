@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Allow `sqlite3` 0.24, and with it `db` 0.15 and `pg` 0.32.
+
 ## [0.15.1] - 2026-12-27
 
 ### Fixed
