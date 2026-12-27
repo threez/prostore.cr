@@ -23,6 +23,10 @@ module Prostore
       def selected_value : String?
         @grid.selected_value
       end
+
+      def search_active? : Bool
+        @grid.search_active?
+      end
     end
 
     class App
@@ -142,8 +146,13 @@ module Prostore
         if picker = @fk_picker
           # Picker itself never pops the nav stack (it has no Runtime
           # reference) — on_pick/on_cancel (below) do that explicitly once
-          # they've resolved the pick.
-          picker.handle_key(ev)
+          # they've resolved the pick. An open search prompt gets every key, also
+          # those with a meaning for the picker (Enter, Esc, suppressed letters).
+          if (window = @nav.current).is_a?(PickerWindow) && window.search_active?
+            window.handle_key(ev)
+          else
+            picker.handle_key(ev)
+          end
           return
         end
 
@@ -155,9 +164,16 @@ module Prostore
           return
         end
 
-        consumed = @quit_menu.dispatch(ev) || @sidebar_menu.dispatch(ev)
+        consumed = !typing? && (@quit_menu.dispatch(ev) || @sidebar_menu.dispatch(ev))
         current.handle_key(ev) unless consumed
         refresh_sidebar_hint
+      end
+
+      # Whether the focused pane has an open prompt, which letters belong to.
+      private def typing? : Bool
+        return false if in_detail?
+        (@table_list.focused? && @table_list.filter_active?) ||
+          (@record_grid.focused? && @record_grid.search_active?)
       end
 
       private def wire_table_list : Nil

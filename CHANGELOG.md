@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Allow `sqlite3` 0.24, and with it `db` 0.15 and `pg` 0.32.
 
+### Fixed
+
+- `prostore tui`: letters typed into a search are no longer taken as shortcuts. Before, `q` closed the program, `h`
+  hid the sidebar, and `n` and `d` were ignored when searching for a record to reference.
+
 ## [0.15.1] - 2026-12-27
 
 ### Fixed
