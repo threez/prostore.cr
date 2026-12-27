@@ -6,6 +6,16 @@ Schema evolution is computed by diffing the desired state against the live
 database, with a protobuf-inspired discipline that makes renames safe and forbids
 in-place type changes.
 
+Beyond models, queries and migrations, it includes:
+
+- [Full-text search](#full-text-search) and [JSON indexes](#json_index-adr-0019) on both databases
+- [Bulk writes](#writing-many-rows) and [nested transactions](#transactions)
+- [Drift detection](#drift-detection) for changes made outside of prostore
+- [Backups](#backup) and an [operator CLI](#operator-cli) with a terminal browser
+- A [web interface](#web-interface) to browse and edit the database (opt-in)
+- [Prometheus metrics](#prometheus-metrics) (opt-in)
+- [Replicated SQLite](#replicated-sqlite) on several nodes with Raft (opt-in)
+
 The architectural decisions are recorded in [`doc/adr/`](doc/adr/). Read those
 for *why*; this README covers *how*.
 
@@ -35,12 +45,14 @@ for *why*; this README covers *how*.
 9. [Migration system](#migration-system)
 10. [Drift detection](#drift-detection)
 11. [Connection](#connection)
-12. [Web interface](#web-interface)
-13. [Prometheus metrics](#prometheus-metrics)
-14. [Replicated SQLite](#replicated-sqlite)
-15. [Operator CLI](#operator-cli)
-16. [Testing](#testing)
-17. [Architecture](#architecture)
+12. [Backup](#backup)
+13. [Web interface](#web-interface)
+14. [Prometheus metrics](#prometheus-metrics)
+15. [Replicated SQLite](#replicated-sqlite)
+16. [Operator CLI](#operator-cli)
+17. [Testing](#testing)
+18. [Architecture](#architecture)
+19. [Development](#development)
 
 ---
 
@@ -1213,7 +1225,8 @@ Prostore.setup("sqlite3://app.db?journal_mode=wal&synchronous=normal&busy_timeou
 
 Whether writes have to wait for each other shows in the [Prometheus metrics](#prometheus-metrics).
 
-To keep the data on several machines, see [Replicated SQLite](#replicated-sqlite).
+To keep the data on several machines, see [Replicated SQLite](#replicated-sqlite). You can
+[move to it later](#from-a-single-instance-to-a-cluster).
 
 There is no separate read-replica configuration — all connections share the
 same pool and adapter. WAL is the mechanism that makes concurrent reads safe.
@@ -1400,16 +1413,16 @@ the migrations and changes made outside of prostore.
   directory for temporary files, which needs enough space. On SQLite the whole process waits while
   it is written, so use `prostore backup` for a large database.
 
-| Option | Default | |
-|---|---|---|
-| `password:` | required | `nil` turns the login off |
-| `path:` | `"/admin"`, `"/"` for `serve` | Where the page is |
-| `conn:` | default connection | The database |
-| `read_only:` | `false` | Refuse all changes |
-| `session_ttl:` | `12.hours` | Log out after this time without use |
-| `title:` | `"prostore"` | Shown at the top, for example to tell systems apart |
-| `secure_cookie:` | detected | `Handler` only. Set it to `true` if your server itself uses TLS |
-| `host:`, `port:` | `"127.0.0.1"`, `8081` | `serve` only |
+The options of `Handler` and `serve`:
+
+- `password:` *(required)* — `nil` turns the login off
+- `path:` — where the page is; default `"/admin"`, for `serve` `"/"`
+- `conn:` — the database; default is the default connection
+- `read_only:` — `true` refuses all changes; default `false`
+- `session_ttl:` — log out after this time without use; default `12.hours`
+- `title:` — shown at the top, for example to tell systems apart; default `"prostore"`
+- `secure_cookie:` — `Handler` only; detected by default. Set it to `true` if your server itself uses TLS
+- `host:`, `port:` — `serve` only; default `"127.0.0.1"` and `8081`
 
 Before you make it available to others:
 
@@ -1456,15 +1469,17 @@ server = Prometheus::Server.new(registry, port: 9464)
 spawn { server.listen }
 ```
 
-| Metric | Labels | |
-|---|---|---|
-| `prostore_pool_connections` | `state` | Connections that are `in_use`, `idle` or `connecting` |
-| `prostore_pool_max_connections` | | `max_pool_size`, 0 means no limit |
-| `prostore_query_duration_seconds` | `operation`, `table` | Histogram of the time in the database, including reading the rows |
-| `prostore_query_errors_total` | `operation`, `table` | Statements that failed |
-| `prostore_sqlite_write_duration_seconds` | | Histogram of how long each write occupied the writer |
-| `prostore_sqlite_lock_wait_seconds` | | Histogram of how long `transaction(immediate: true)` waited for the write lock |
-| `prostore_sqlite_busy_errors_total` | | Statements that failed because the database was locked |
+The metrics, with their labels in parentheses:
+
+- `prostore_pool_connections` (`state`) — connections that are `in_use`, `idle` or `connecting`
+- `prostore_pool_max_connections` — `max_pool_size`, 0 means no limit
+- `prostore_query_duration_seconds` (`operation`, `table`) — histogram of the time in the database, including reading the rows
+- `prostore_query_errors_total` (`operation`, `table`) — statements that failed
+- `prostore_sqlite_write_duration_seconds` — histogram of how long each write occupied the writer
+- `prostore_sqlite_lock_wait_seconds` — histogram of how long `transaction(immediate: true)` waited for the write lock
+- `prostore_sqlite_busy_errors_total` — statements that failed because the database was locked
+
+About the labels and values:
 
 - `operation` is `select`, `insert`, `update`, `delete`, `transaction` or `other`.
 - All SQL on the pool is measured, also that of migrations and `conn.db`. Waiting for a free connection
@@ -1555,23 +1570,21 @@ so put many small writes into one transaction, and keep transactions short: they
 nodes. More nodes do not make writes faster. `transaction(immediate: true)` asks for the lock at the start,
 see [Transactions](#transactions).
 
-A write can raise one of these. After all but the last, nothing was written:
+A write can raise one of these errors of `Prostore::Raft`. After all but the last, nothing was written:
 
-| `Prostore::Raft::` | |
-|---|---|
-| `Locked` | Other writers had the lock for longer than `busy_timeout` |
-| `Unavailable` | There is no contact to a leader, e.g. as the majority is down. Reading still works |
-| `Conflict` | The transaction lost its lock, e.g. to a change of leader, and was rolled back. Try again |
-| `Unsupported` | The change cannot be replicated, see below |
-| `Uncertain` | No confirmation within `commit_timeout` (default 10 s). It may **still take effect**, so check before you repeat it |
+- `Locked` — other writers had the lock for longer than `busy_timeout`
+- `Unavailable` — there is no contact to a leader, e.g. as the majority is down. Reading still works
+- `Conflict` — the transaction lost its lock, e.g. to a change of leader, and was rolled back. Try again
+- `Unsupported` — the change cannot be replicated, see below
+- `Uncertain` — no confirmation within `commit_timeout` (default 10 s). It may **still take effect**, so check before you repeat it
 
 **Limits**
 
 - A table needs a primary key that cannot be NULL. Triggers of your own are refused if they write to a table,
   as they would run on every node. Those of `search_index` work.
 - Start all nodes with an empty database, or with copies of the same file. Afterwards, only change the
-  database through the cluster: a node whose copy differs stops with `Diverged`. Then delete its database
-  and raft log, and it gets everything from the others.
+  database through the cluster: a node whose copy differs stops with `Diverged`. Then
+  [replace it](#from-a-single-instance-to-a-cluster) with a backup of another node.
 - Raft regularly takes a snapshot of the whole database, in memory, and the node does nothing else in that time.
   This suits databases of up to about 100 MB. For larger ones, raise the `election_timeout_min` and
   `election_timeout_max` of `config`.
@@ -1582,6 +1595,37 @@ A write can raise one of these. After all but the last, nothing was written:
   and the adapter `:sqlite_service` cannot be replicated.
 - SQLite before 3.49 does not reliably record that a column with a default was set to NULL. With such a version,
   updating a column that is nullable **and** has a default raises `Unsupported`.
+
+### From a single instance to a cluster
+
+You can start with a single SQLite file and replicate it later. The models and the data stay as they are; only the
+code that opens the database changes, from `Prostore.setup` to `Prostore::Raft.open`. The application is down from
+step 2 until a majority of the nodes runs.
+
+1. Check the limits above, on a copy of the database: above all that every table has a primary key, the size, and the
+   session extension of SQLite. Prepare the release that uses `Prostore::Raft.open`.
+2. Stop the application, so that nothing is written after the backup.
+3. Make a [backup](#backup). Do not copy the file itself: the latest changes can still be in its `-wal` file.
+
+   ```sh
+   DATABASE_URL=sqlite3:///var/db/app.db prostore backup /var/backups/cluster.db
+   ```
+
+4. Copy this one backup to **every** node, also to the first, as the database that `Prostore::Raft.open` gets. There
+   must be no old `-wal` and `-shm` files next to it, and no raft log. Keep the original file.
+5. Start the new release on all nodes. `Prostore.migrate` finds the schema up to date, or applies what is new.
+
+Do not start one node with the data and the others empty: the copies differ, so nodes stop with `Diverged` at the
+first write. Raft compares only the schema and the number of rows at the start, so make sure that it is the same
+backup everywhere.
+
+**Replacing or repairing a node.** Stop it, delete its database, with `-wal` and `-shm`, and its raft log. Then make a
+backup on a running node, `Prostore::Backup.run(conn, path)`, copy it to the node as its database, and start it. It gets
+the later changes from the others.
+
+**Back to a single instance.** Call `conn.wait_until_ready` on one node while no other writes, so that it has all
+changes, then stop all nodes. Open its file with `Prostore.setup` again and remove the table that raft has used:
+`conn.exec("DROP TABLE __prostore_raft")`. To form a cluster again later, follow the steps from the beginning.
 
 ---
 
@@ -1601,6 +1645,9 @@ prostore drift check
 
 # Abort a stuck in-progress migration (does NOT revert completed steps)
 prostore migrate abort 42
+
+# Write a backup, see "Backup" for the placeholders
+prostore backup /var/backups/app_%Y%m%d_%H%M%S.db
 
 # Browse and edit the database in the terminal
 prostore browse
