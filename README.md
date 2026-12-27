@@ -1412,6 +1412,8 @@ the migrations and changes made outside of prostore.
   directory for temporary files, which needs enough space. On SQLite the whole process waits while
   it is written, so use `prostore backup` for a large database.
 
+The options of `Handler` and `serve`:
+
 - `password:` *(required)* — `nil` turns the login off
 - `path:` — where the page is; default `"/admin"`, for `serve` `"/"`
 - `conn:` — the database; default is the default connection
