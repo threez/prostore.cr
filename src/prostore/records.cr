@@ -154,7 +154,7 @@ module Prostore
       when ::Nil              then nil
       when ::String           then raw
       when ::JSON::Any        then raw.to_json
-      when ::JSON::PullParser then ::JSON::Any.new(raw).to_json
+      when ::JSON::PullParser then raw.read_raw # keeps all digits of decimals
       else
         raise ::Prostore::Error.new("Unexpected wire type for array column: #{raw.class}")
       end
