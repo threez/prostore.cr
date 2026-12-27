@@ -222,7 +222,10 @@ module Prostore
       end
 
       private def run_add_column(adapter, executor, step : Kind::AddColumn) : Nil
-        if adapter.is_a?(Prostore::Adapter::SQLite::Adapter) && computed_default?(step.field)
+        # An empty table takes the column as is. Prefer that: a rebuild loses
+        # constraints that prostore does not manage.
+        if adapter.is_a?(Prostore::Adapter::SQLite::Adapter) && computed_default?(step.field) &&
+           executor.query_one?("SELECT 1 FROM #{adapter.quote_ident(step.table_name)} LIMIT 1", as: Int64)
           return add_computed_column_sqlite(adapter, executor, step)
         end
         col_def = case adapter
