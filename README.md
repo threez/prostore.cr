@@ -1412,16 +1412,14 @@ the migrations and changes made outside of prostore.
   directory for temporary files, which needs enough space. On SQLite the whole process waits while
   it is written, so use `prostore backup` for a large database.
 
-| Option | Default | |
-|---|---|---|
-| `password:` | required | `nil` turns the login off |
-| `path:` | `"/admin"`, `"/"` for `serve` | Where the page is |
-| `conn:` | default connection | The database |
-| `read_only:` | `false` | Refuse all changes |
-| `session_ttl:` | `12.hours` | Log out after this time without use |
-| `title:` | `"prostore"` | Shown at the top, for example to tell systems apart |
-| `secure_cookie:` | detected | `Handler` only. Set it to `true` if your server itself uses TLS |
-| `host:`, `port:` | `"127.0.0.1"`, `8081` | `serve` only |
+- `password:` *(required)* — `nil` turns the login off
+- `path:` — where the page is; default `"/admin"`, for `serve` `"/"`
+- `conn:` — the database; default is the default connection
+- `read_only:` — `true` refuses all changes; default `false`
+- `session_ttl:` — log out after this time without use; default `12.hours`
+- `title:` — shown at the top, for example to tell systems apart; default `"prostore"`
+- `secure_cookie:` — `Handler` only; detected by default. Set it to `true` if your server itself uses TLS
+- `host:`, `port:` — `serve` only; default `"127.0.0.1"` and `8081`
 
 Before you make it available to others:
 
@@ -1468,15 +1466,17 @@ server = Prometheus::Server.new(registry, port: 9464)
 spawn { server.listen }
 ```
 
-| Metric | Labels | |
-|---|---|---|
-| `prostore_pool_connections` | `state` | Connections that are `in_use`, `idle` or `connecting` |
-| `prostore_pool_max_connections` | | `max_pool_size`, 0 means no limit |
-| `prostore_query_duration_seconds` | `operation`, `table` | Histogram of the time in the database, including reading the rows |
-| `prostore_query_errors_total` | `operation`, `table` | Statements that failed |
-| `prostore_sqlite_write_duration_seconds` | | Histogram of how long each write occupied the writer |
-| `prostore_sqlite_lock_wait_seconds` | | Histogram of how long `transaction(immediate: true)` waited for the write lock |
-| `prostore_sqlite_busy_errors_total` | | Statements that failed because the database was locked |
+The metrics, with their labels in parentheses:
+
+- `prostore_pool_connections` (`state`) — connections that are `in_use`, `idle` or `connecting`
+- `prostore_pool_max_connections` — `max_pool_size`, 0 means no limit
+- `prostore_query_duration_seconds` (`operation`, `table`) — histogram of the time in the database, including reading the rows
+- `prostore_query_errors_total` (`operation`, `table`) — statements that failed
+- `prostore_sqlite_write_duration_seconds` — histogram of how long each write occupied the writer
+- `prostore_sqlite_lock_wait_seconds` — histogram of how long `transaction(immediate: true)` waited for the write lock
+- `prostore_sqlite_busy_errors_total` — statements that failed because the database was locked
+
+About the labels and values:
 
 - `operation` is `select`, `insert`, `update`, `delete`, `transaction` or `other`.
 - All SQL on the pool is measured, also that of migrations and `conn.db`. Waiting for a free connection
@@ -1567,15 +1567,13 @@ so put many small writes into one transaction, and keep transactions short: they
 nodes. More nodes do not make writes faster. `transaction(immediate: true)` asks for the lock at the start,
 see [Transactions](#transactions).
 
-A write can raise one of these. After all but the last, nothing was written:
+A write can raise one of these errors of `Prostore::Raft`. After all but the last, nothing was written:
 
-| `Prostore::Raft::` | |
-|---|---|
-| `Locked` | Other writers had the lock for longer than `busy_timeout` |
-| `Unavailable` | There is no contact to a leader, e.g. as the majority is down. Reading still works |
-| `Conflict` | The transaction lost its lock, e.g. to a change of leader, and was rolled back. Try again |
-| `Unsupported` | The change cannot be replicated, see below |
-| `Uncertain` | No confirmation within `commit_timeout` (default 10 s). It may **still take effect**, so check before you repeat it |
+- `Locked` — other writers had the lock for longer than `busy_timeout`
+- `Unavailable` — there is no contact to a leader, e.g. as the majority is down. Reading still works
+- `Conflict` — the transaction lost its lock, e.g. to a change of leader, and was rolled back. Try again
+- `Unsupported` — the change cannot be replicated, see below
+- `Uncertain` — no confirmation within `commit_timeout` (default 10 s). It may **still take effect**, so check before you repeat it
 
 **Limits**
 
