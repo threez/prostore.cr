@@ -65,7 +65,16 @@ module Prostore
   # `sqlite3::memory:` databases.
   def self.setup(url : String, models : Array(Prostore::Model.class) = Prostore.models, adapter : Symbol? = nil) : Connection
     conn = Connection.open(url, adapter)
-    Migration::Runner.migrate(conn, models)
+    begin
+      Migration::Runner.migrate(conn, models)
+    rescue ex
+      begin
+        conn.close
+      rescue
+        # The error of the migration matters.
+      end
+      raise ex
+    end
     @@default_connection = conn
     conn
   end

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `axb`.
 - SQLite: a migration no longer aborts with a lost lease if one of its steps holds the write lock for more than a
   minute, for example a slow backfill.
+- `Prostore.setup` closes its connections if the migration fails.
 
 ## [0.15.1] - 2026-12-27
 
