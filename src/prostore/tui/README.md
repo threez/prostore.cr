@@ -31,12 +31,10 @@ Both panes live inside one shared `TUI::SplitWindow`, which owns `Tab` for
 switching focus between them and renders both panes inside a single bordered
 box with the divider merged in.
 
-| Key | Action |
-|---|---|
-| `Tab` | Switch focus between the table list and the record grid — or, while the table list is hidden, unhide it (see below) |
-| `h` | Toggle the table-list pane's visibility (disabled while a record detail or FK picker is open) — collapses it to width 0, giving the grid the full screen |
-| `q` | Quit (disabled while a record detail or FK picker is open) |
-| `Ctrl-C` / `Ctrl-D` | Hard quit (handled by `TUI::Runtime`, unconditionally) |
+- `Tab` — Switch focus between the table list and the record grid — or, while the table list is hidden, unhide it (see below)
+- `h` — Toggle the table-list pane's visibility (disabled while a record detail or FK picker is open) — collapses it to width 0, giving the grid the full screen
+- `q` — Quit (disabled while a record detail or FK picker is open)
+- `Ctrl-C` / `Ctrl-D` — Hard quit (handled by `TUI::Runtime`, unconditionally)
 
 Hiding the table list while it's focused moves focus to the grid first (a
 0-width pane can't usefully hold it); the previous width is remembered and
@@ -53,12 +51,10 @@ to switch onto). The status bar's own hint reflects which of "hide"/
 Backed by `tui.cr`'s `TUI::ListView` (`TableList` supplies a
 `TableListSource` — an in-memory `ListDataSource` over `Browser#tables`).
 
-| Key | Action |
-|---|---|
-| `↑` / `↓` | Move the highlighted table (does not load it) |
-| `Enter` / double-click | Load the highlighted table into the grid |
-| `/` | Filter the table list live by substring |
-| `s` | Cycle sort key (only one key — `:name` — so this is a no-op today) |
+- `↑` / `↓` — Move the highlighted table (does not load it)
+- `Enter` / double-click — Load the highlighted table into the grid
+- `/` — Filter the table list live by substring
+- `s` — Cycle sort key (only one key — `:name` — so this is a no-op today)
 
 Loading now requires `Enter`/double-click rather than firing on every
 cursor move — a deliberate behavior change from the pre-`ListView` version,
@@ -66,23 +62,19 @@ which auto-loaded/previewed each table as the cursor passed over it.
 
 #### Record grid
 
-| Key | Action |
-|---|---|
-| `↑` / `↓` | Move between rows |
-| `←` / `→` | Scroll columns (min 8 chars each) |
-| `PgUp` / `PgDn` | Previous / next page (50 rows/page) |
-| `Enter` | Open record detail |
-| `/` | Open search prompt (filters rows live by `LIKE '%term%'` on string columns) |
-| `n` | New row |
-| `d` | Delete focused row |
+- `↑` / `↓` — Move between rows
+- `←` / `→` — Scroll columns (min 8 chars each)
+- `PgUp` / `PgDn` — Previous / next page (50 rows/page)
+- `Enter` — Open record detail
+- `/` — Open search prompt (filters rows live by `LIKE '%term%'` on string columns)
+- `n` — New row
+- `d` — Delete focused row
 
 #### While the search prompt is open
 
-| Key | Action |
-|---|---|
-| any char | Append to filter term; reload page 0 immediately |
-| `Backspace` | Drop last char of filter |
-| `Enter` / `Esc` | Close the prompt, keep the filter active (clear it by reopening `/` and Backspacing to empty) |
+- any char — Append to filter term; reload page 0 immediately
+- `Backspace` — Drop last char of filter
+- `Enter` / `Esc` — Close the prompt, keep the filter active (clear it by reopening `/` and Backspacing to empty)
 
 The filter compiles to `col1 LIKE '%term%' OR col2 LIKE '%term%' …` across
 every text column of the table (portable type `string`, or SQL types
@@ -106,16 +98,14 @@ Pushed full-screen onto the nav stack (via `TUI::Runtime#push`) when `Enter`
 is pressed in the grid, or `n` for a new record. Navigation mode — the
 cursor is on a field row, no editor is open.
 
-| Key | Action |
-|---|---|
-| `↑` / `↓` | Move between fields |
-| `e` | Open the editor for the focused field (FK picker, text editor, single-line number field, bool toggle, enum picker, or flags checkbox — selected by field type) |
-| `r` | Clear the focused field to NULL (shown only on nullable, non-PK fields) |
-| `f` | Follow FK to referenced record (FK fields only) |
-| `Tab` | Same as `e` on a single-column FK field: browse the referenced table to pick a value |
-| `s` | Save / insert all in-memory changes |
-| `d` | Delete the record (existing records only) |
-| `Esc` | Back to the grid/table-list split |
+- `↑` / `↓` — Move between fields
+- `e` — Open the editor for the focused field (FK picker, text editor, single-line number field, bool toggle, enum picker, or flags checkbox — selected by field type)
+- `r` — Clear the focused field to NULL (shown only on nullable, non-PK fields)
+- `f` — Follow FK to referenced record (FK fields only)
+- `Tab` — Same as `e` on a single-column FK field: browse the referenced table to pick a value
+- `s` — Save / insert all in-memory changes
+- `d` — Delete the record (existing records only)
+- `Esc` — Back to the grid/table-list split
 
 The cursor field is shown with a reversed background and prefixed `▸`.
 Modified (unsaved) field names are **bold** so pending changes are visible
@@ -128,15 +118,13 @@ Backed by `tui.cr`'s `TUI::TextEdit`, wrapped in `TUI::ScrollableField` —
 see "Why not a `tui.cr` form field for everything" below for which field
 kinds are and aren't library-backed.
 
-| Key | Action |
-|---|---|
-| `←` / `→` | Move cursor within line (wraps to adjacent line) |
-| `↑` / `↓` | Move cursor between lines (stays within the buffer — does not commit or change field; see below) |
-| `Alt+←` / `Alt+→` | Move by word |
-| `Ctrl-A` / `Ctrl-E` | Jump to start / end of current line |
-| `Enter` | Insert newline |
-| `Backspace` / `Delete` | Delete char before / at cursor; merges with adjacent line at a line boundary |
-| `Esc` | Commit the edit buffer to the in-memory row (does not persist — press `s`) |
+- `←` / `→` — Move cursor within line (wraps to adjacent line)
+- `↑` / `↓` — Move cursor between lines (stays within the buffer — does not commit or change field; see below)
+- `Alt+←` / `Alt+→` — Move by word
+- `Ctrl-A` / `Ctrl-E` — Jump to start / end of current line
+- `Enter` — Insert newline
+- `Backspace` / `Delete` — Delete char before / at cursor; merges with adjacent line at a line boundary
+- `Esc` — Commit the edit buffer to the in-memory row (does not persist — press `s`)
 
 The cursor starts at the end of the field's existing value (matching where
 typing/backspace would continue), not the beginning. There is no
@@ -160,11 +148,9 @@ Backed by `tui.cr`'s `TUI::InputField` — a plain single-line editor, unlike
 the multi-line `TextEdit` above, since a number never wraps or holds a
 newline.
 
-| Key | Action |
-|---|---|
-| `←` / `→` / `Home` / `End` | Move cursor within the field |
-| `Backspace` / `Delete` | Delete char before / at cursor |
-| `Enter` / `Esc` | Commit the edit buffer to the in-memory row (does not persist — press `s`) |
+- `←` / `→` / `Home` / `End` — Move cursor within the field
+- `Backspace` / `Delete` — Delete char before / at cursor
+- `Enter` / `Esc` — Commit the edit buffer to the in-memory row (does not persist — press `s`)
 
 Same NULL-on-empty rule as the text editor. Validated on commit against the
 column's numeric portable type; invalid input sets a field error visible in
@@ -172,11 +158,9 @@ the status bar and as the red `!` marker.
 
 #### Bool toggle — when `e` opens a bool field
 
-| Key | Action |
-|---|---|
-| `←` / `→` / `Space` | Toggle yes / no |
-| `Enter` / `Esc` | Commit and close the toggle |
-| `↑` / `↓` | Commit and move to the previous / next field |
+- `←` / `→` / `Space` — Toggle yes / no
+- `Enter` / `Esc` — Commit and close the toggle
+- `↑` / `↓` — Commit and move to the previous / next field
 
 The toggle only sets `true` / `false`. To set a nullable bool to NULL,
 press `r` in nav mode instead. This is the one field kind backed directly
@@ -192,11 +176,9 @@ declared member; `◉` / `○` mark the focused/selected option (focus and
 selection are the same thing for this field kind, unlike Flags below — so
 there's no separate `▸` focus pointer).
 
-| Key | Action |
-|---|---|
-| `↑` / `↓` | Move the focused/selected option |
-| `Enter` / `Space` | Commit and close the picker |
-| `Esc` | Cancel without changing the field |
+- `↑` / `↓` — Move the focused/selected option
+- `Enter` / `Space` — Commit and close the picker
+- `Esc` — Cancel without changing the field
 
 For `enum_string` columns, the selected member's name is stored verbatim
 ("Active"); for `enum_int` columns, the underlying integer is stored. The
@@ -215,12 +197,10 @@ actual declared value, not its position in the list** (a `@[Flags] enum
 Perms; Read = 1; Admin = 8; end` composes `9` when both are checked, not
 `3`).
 
-| Key | Action |
-|---|---|
-| `↑` / `↓` | Move the focused option |
-| `Space` | Toggle the focused option |
-| `Enter` | Commit the composed value and close the picker |
-| `Esc` | Cancel without changing the field |
+- `↑` / `↓` — Move the focused option
+- `Space` — Toggle the focused option
+- `Enter` — Commit the composed value and close the picker
+- `Esc` — Cancel without changing the field
 
 Zero-valued members (e.g. an explicit `None = 0`) are intentionally
 omitted from the initial-selection decoder — they would otherwise appear
@@ -234,14 +214,12 @@ PK, so `e` routes straight here instead of opening the number/text editor
 that the underlying column's own type would otherwise get — see
 `RecordDetail#start_edit`.
 
-| Key | Action |
-|---|---|
-| `↑` / `↓` | Move between rows of the referenced table |
-| `←` / `→` | Scroll columns |
-| `PgUp` / `PgDn` | Previous / next page |
-| `Enter` | Write the highlighted row's PK back into the source field |
-| `Esc` | Cancel — return to the detail without changing the source field |
-| `/` | Search the referenced table (live LIKE filter); `n`/`d` are suppressed |
+- `↑` / `↓` — Move between rows of the referenced table
+- `←` / `→` — Scroll columns
+- `PgUp` / `PgDn` — Previous / next page
+- `Enter` — Write the highlighted row's PK back into the source field
+- `Esc` — Cancel — return to the detail without changing the source field
+- `/` — Search the referenced table (live LIKE filter); `n`/`d` are suppressed
 
 A fresh `RecordGrid` (wrapped in a `TUI::Window`) is pushed onto the nav
 stack for each pick and wrapped in `TUI::Picker`, which filters `n`/`d` and
@@ -376,19 +354,18 @@ databases — `RecordDetail` falls back to text editing for those columns.
 
 ### Colour palette
 
-Data-type colours (foreground, applied to cell values):
+Data-type colours (foreground, applied to cell values), by portable type. The SQL types are the
+fallback for columns without one:
 
-| Portable type | SQL type match (fallback) | Colour | Source |
-|---|---|---|---|
-| `int32`, `int64` | `INT`, `SERIAL` | cyan | `TUI::TypeStyle` |
-| `float32`, `float64`, `decimal` | `REAL`, `FLOAT`, `NUMERIC` | yellow | `TUI::TypeStyle` |
-| `bool` (detail view fallback) | `BOOL` | green | `TUI::TypeStyle` |
-| `time` | `DATE`, `TIME`, `STAMP` | blue | `TUI::TypeStyle` |
-| `bytes` | `BLOB`, `BINARY` | magenta | `TUI::TypeStyle` |
-| `uuid`, `json` | — (prostore-only) | bright cyan / bright yellow | `Style` (not covered by `TypeStyle`) |
-| `enum_string`, `enum_int` | — (prostore-only) | bright magenta | `Style` (not covered by `TypeStyle`) |
-| `string`, `array_*` | `TEXT`, `VARCHAR` | no colour | — |
-| `NULL` | — | dim `(null)` | `TUI::Term.dim` |
+- `int32`, `int64` — cyan, from `TUI::TypeStyle`; SQL `INT`, `SERIAL`
+- `float32`, `float64`, `decimal` — yellow, from `TUI::TypeStyle`; SQL `REAL`, `FLOAT`, `NUMERIC`
+- `bool` (detail view fallback) — green, from `TUI::TypeStyle`; SQL `BOOL`
+- `time` — blue, from `TUI::TypeStyle`; SQL `DATE`, `TIME`, `STAMP`
+- `bytes` — magenta, from `TUI::TypeStyle`; SQL `BLOB`, `BINARY`
+- `uuid`, `json` — bright cyan / bright yellow, from `Style` (not covered by `TypeStyle`); prostore only
+- `enum_string`, `enum_int` — bright magenta, from `Style` (not covered by `TypeStyle`); prostore only
+- `string`, `array_*` — no colour; SQL `TEXT`, `VARCHAR`
+- `NULL` — dim `(null)`, from `TUI::Term.dim`
 
 Portable types (from `prostore_schema`) take precedence over SQL type
 inference. This matters for SQLite, where `bool` is stored as `INTEGER` —
@@ -397,20 +374,18 @@ using the portable type keeps it green rather than cyan.
 Domain colours (mix of foreground / background / ornament — all prostore's
 own, no `tui.cr` equivalent):
 
-| Element | Treatment |
-|---|---|
-| FK reference value (grid + detail) | regular cyan |
-| FK header annotation `→table` | regular cyan |
-| Validation error value / hint | bright red |
-| Pending-error pointer | red `!` |
-| Cursor pointer | `▸` |
-| Soft-wrap continuation marker (read-only display) | dim magenta `\` (`Style.wrap_cont`) |
-| Soft-wrap continuation marker (open text editor) | dim `→` (`TUI::TextEdit::WRAP_MARKER` — a different glyph from the display-mode marker; the editor's own marker isn't overridable per-instance) |
-| Bool badge in the grid — true | green background + black text |
-| Bool badge in the grid — false | red background + black text |
-| Dirty (unsaved) field name | bold |
-| Status bar | reversed video (`TUI::Screen#status_bar`) |
-| Selected row | reversed video (ANSI stripped first for full-row highlight) |
+- FK reference value (grid + detail) — regular cyan
+- FK header annotation `→table` — regular cyan
+- Validation error value / hint — bright red
+- Pending-error pointer — red `!`
+- Cursor pointer — `▸`
+- Soft-wrap continuation marker (read-only display) — dim magenta `\` (`Style.wrap_cont`)
+- Soft-wrap continuation marker (open text editor) — dim `→` (`TUI::TextEdit::WRAP_MARKER` — a different glyph from the display-mode marker; the editor's own marker isn't overridable per-instance)
+- Bool badge in the grid, true — green background + black text
+- Bool badge in the grid, false — red background + black text
+- Dirty (unsaved) field name — bold
+- Status bar — reversed video (`TUI::Screen#status_bar`)
+- Selected row — reversed video (ANSI stripped first for full-row highlight)
 
 `Style.value(portable_type?, type_text, s)` is the unified entry point used
 by both `RecordGrid` and `RecordDetail` for type-based colouring —
