@@ -66,4 +66,17 @@ describe Prostore::TUI::App do
       app.spec_sidebar?.should be_false
     end
   end
+
+  it "opens a record after the last one was deleted in its details" do
+    with_app do |app, conn|
+      app.spec_grid.load_table("app_item")
+      app.spec_press(::TUI::Key::Tab)
+      app.spec_press(::TUI::Key::Down)
+      app.spec_press(::TUI::Key::Enter)
+      app.spec_type("d")
+      conn.scalar("SELECT name FROM app_item").should eq("quiche")
+      app.spec_grid.selected_pk.should eq("1")
+      app.spec_press(::TUI::Key::Enter)
+    end
+  end
 end
