@@ -56,9 +56,18 @@ module Prostore
         when Kind::ApplyNotNull, Kind::AddForeignKey, Kind::DropForeignKey, Kind::AlterEnumMembers,
              Kind::AlterDefault
           true
+        when Kind::AddColumn
+          computed_default?(step.field)
         else
           false
         end
+      end
+
+      # Whether the default is not a literal. SQLite does not add such a column to
+      # a table with rows.
+      private def computed_default?(field : Schema::Field) : Bool
+        default = field.default_sql
+        !default.nil? && !default.matches?(/\A(?:[+-]?[\d.]+(?:e[+-]?\d+)?|x?'(?:[^']|'')*'|NULL|TRUE|FALSE)\z/i)
       end
 
       # Run a table rebuild with foreign-key enforcement off, following
@@ -213,6 +222,9 @@ module Prostore
       end
 
       private def run_add_column(adapter, executor, step : Kind::AddColumn) : Nil
+        if adapter.is_a?(Prostore::Adapter::SQLite::Adapter) && computed_default?(step.field)
+          return add_computed_column_sqlite(adapter, executor, step)
+        end
         col_def = case adapter
                   when Prostore::Adapter::SQLite::Adapter
                     Prostore::Adapter::SQLite::DDL.render_column(step.field, step.table_name)
@@ -378,26 +390,41 @@ module Prostore
 
       # ---- Multi-phase handlers --------------------------------------------
 
+      # Add the column without its default, fill it, and rebuild the table with it.
+      private def add_computed_column_sqlite(adapter, executor, step : Kind::AddColumn) : Nil
+        table, field = step.table_name, step.field
+        col_def = Prostore::Adapter::SQLite::DDL.render_column(nullable_without_default(field), table)
+        executor.exec("ALTER TABLE #{adapter.quote_ident(table)} ADD COLUMN #{col_def}")
+        executor.exec("UPDATE #{adapter.quote_ident(table)} SET #{adapter.quote_ident(field.name)} = (#{field.default_sql})")
+        Drift::SchemaTable.upsert_field(adapter, executor, table, field)
+        not_null = Kind::ApplyNotNull.new(table, field.name, field.default_sql) unless field.nullable
+        rebuild_sqlite_table(adapter, executor, table, not_null: not_null, default_field: field)
+      end
+
+      private def nullable_without_default(field : Schema::Field) : Schema::Field
+        Schema::Field.new(
+          tag: field.tag,
+          name: field.name,
+          crystal_type: field.crystal_type,
+          portable_type: field.portable_type,
+          nullable: true,
+          primary: field.primary,
+          auto_increment: field.auto_increment,
+          has_default: false,
+          default_sql: nil,
+          has_backfill: field.has_backfill,
+          backfill_sql: field.backfill_sql,
+          has_lazy: field.has_lazy,
+          enum_members: field.enum_members,
+          enum_is_flags: field.enum_is_flags,
+        )
+      end
+
       private def run_add_column_nullable(adapter, executor, step : Kind::AddColumnNullable) : Nil
         # Force nullable AND strip the default. The default is reapplied by
         # ApplyNotNull. Without this, ADD COLUMN would populate existing rows
         # with the default, defeating BackfillSqlExpr's WHERE col IS NULL.
-        stripped = Schema::Field.new(
-          tag: step.field.tag,
-          name: step.field.name,
-          crystal_type: step.field.crystal_type,
-          portable_type: step.field.portable_type,
-          nullable: true,
-          primary: step.field.primary,
-          auto_increment: step.field.auto_increment,
-          has_default: false,
-          default_sql: nil,
-          has_backfill: step.field.has_backfill,
-          backfill_sql: step.field.backfill_sql,
-          has_lazy: step.field.has_lazy,
-          enum_members: step.field.enum_members,
-          enum_is_flags: step.field.enum_is_flags,
-        )
+        stripped = nullable_without_default(step.field)
         col_def = case adapter
                   when Prostore::Adapter::SQLite::Adapter
                     Prostore::Adapter::SQLite::DDL.render_column(stripped, step.table_name)

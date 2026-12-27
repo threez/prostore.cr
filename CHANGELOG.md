@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SQLite: a migration no longer aborts with a lost lease if one of its steps holds the write lock for more than a
   minute, for example a slow backfill.
 - `Prostore.setup` closes its connections if the migration fails.
+- SQLite: a field with a computed default (`:CURRENT_TIMESTAMP`, `SQL.expr(...)`) can be added to a table with rows.
+  Before, the migration failed with "Cannot add a column with non-constant default".
 
 ## [0.15.1] - 2026-12-27
 
