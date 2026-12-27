@@ -1225,7 +1225,8 @@ Prostore.setup("sqlite3://app.db?journal_mode=wal&synchronous=normal&busy_timeou
 
 Whether writes have to wait for each other shows in the [Prometheus metrics](#prometheus-metrics).
 
-To keep the data on several machines, see [Replicated SQLite](#replicated-sqlite).
+To keep the data on several machines, see [Replicated SQLite](#replicated-sqlite). You can
+[move to it later](#from-a-single-instance-to-a-cluster).
 
 There is no separate read-replica configuration — all connections share the
 same pool and adapter. WAL is the mechanism that makes concurrent reads safe.
@@ -1582,8 +1583,8 @@ A write can raise one of these errors of `Prostore::Raft`. After all but the las
 - A table needs a primary key that cannot be NULL. Triggers of your own are refused if they write to a table,
   as they would run on every node. Those of `search_index` work.
 - Start all nodes with an empty database, or with copies of the same file. Afterwards, only change the
-  database through the cluster: a node whose copy differs stops with `Diverged`. Then delete its database
-  and raft log, and it gets everything from the others.
+  database through the cluster: a node whose copy differs stops with `Diverged`. Then
+  [replace it](#from-a-single-instance-to-a-cluster) with a backup of another node.
 - Raft regularly takes a snapshot of the whole database, in memory, and the node does nothing else in that time.
   This suits databases of up to about 100 MB. For larger ones, raise the `election_timeout_min` and
   `election_timeout_max` of `config`.
@@ -1594,6 +1595,37 @@ A write can raise one of these errors of `Prostore::Raft`. After all but the las
   and the adapter `:sqlite_service` cannot be replicated.
 - SQLite before 3.49 does not reliably record that a column with a default was set to NULL. With such a version,
   updating a column that is nullable **and** has a default raises `Unsupported`.
+
+### From a single instance to a cluster
+
+You can start with a single SQLite file and replicate it later. The models and the data stay as they are; only the
+code that opens the database changes, from `Prostore.setup` to `Prostore::Raft.open`. The application is down from
+step 2 until a majority of the nodes runs.
+
+1. Check the limits above, on a copy of the database: above all that every table has a primary key, the size, and the
+   session extension of SQLite. Prepare the release that uses `Prostore::Raft.open`.
+2. Stop the application, so that nothing is written after the backup.
+3. Make a [backup](#backup). Do not copy the file itself: the latest changes can still be in its `-wal` file.
+
+   ```sh
+   DATABASE_URL=sqlite3:///var/db/app.db prostore backup /var/backups/cluster.db
+   ```
+
+4. Copy this one backup to **every** node, also to the first, as the database that `Prostore::Raft.open` gets. There
+   must be no old `-wal` and `-shm` files next to it, and no raft log. Keep the original file.
+5. Start the new release on all nodes. `Prostore.migrate` finds the schema up to date, or applies what is new.
+
+Do not start one node with the data and the others empty: the copies differ, so nodes stop with `Diverged` at the
+first write. Raft compares only the schema and the number of rows at the start, so make sure that it is the same
+backup everywhere.
+
+**Replacing or repairing a node.** Stop it, delete its database, with `-wal` and `-shm`, and its raft log. Then make a
+backup on a running node, `Prostore::Backup.run(conn, path)`, copy it to the node as its database, and start it. It gets
+the later changes from the others.
+
+**Back to a single instance.** Call `conn.wait_until_ready` on one node while no other writes, so that it has all
+changes, then stop all nodes. Open its file with `Prostore.setup` again and remove the table that raft has used:
+`conn.exec("DROP TABLE __prostore_raft")`. To form a cluster again later, follow the steps from the beginning.
 
 ---
 
