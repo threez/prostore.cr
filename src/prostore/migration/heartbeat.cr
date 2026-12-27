@@ -78,6 +78,10 @@ module Prostore
         # runner's between-steps heartbeat keeps the lease alive, so this
         # is a graceful no-op rather than a failure.
         true
+      rescue ex : SQLite3::Exception
+        # A step that writes for long keeps other connections from writing. While it
+        # has the lock, no other runner can take the lease either.
+        ex.code & 0xff == LibSQLite3::Code::BUSY.value
       rescue
         false
       end

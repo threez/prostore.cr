@@ -785,7 +785,24 @@ module Prostore
         return unless fk
         val = @row[col.name]?
         return unless val
-        @on_follow_fk.try &.call(fk.references_table, val)
+        @on_follow_fk.try &.call(fk.references_table, translate(fk, col.name, val, to_key: true))
+      end
+
+      # The value to store in a foreign-key column to reference the record with the
+      # primary key `key`. They differ if the foreign key references another column.
+      def referenced_value(col_name : String, key : String) : String
+        fk = fk_for_col(col_name)
+        fk ? translate(fk, col_name, key, to_key: false) : key
+      end
+
+      # Convert between the primary key of a referenced record and the value of the
+      # column that `col_name` references.
+      private def translate(fk : Adapter::LiveForeignKey, col_name : String, value : String, to_key : Bool) : String
+        pk = @browser.pk_col(fk.references_table)
+        referenced = fk.columns.index(col_name).try { |index| fk.references_columns[index]? }
+        return value if pk.nil? || referenced.nil? || referenced == pk
+        from, to = to_key ? {referenced, pk} : {pk, referenced}
+        @browser.labels(fk.references_table, from, [value], to).first_value? || value
       end
 
       # Clear a nullable field to NULL.  Same guards as start_edit — PK of an

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-27
+
+### Changed
+
+- Allow `sqlite3` 0.24, and with it `db` 0.15 and `pg` 0.32.
+
+### Fixed
+
+- `prostore tui`: letters typed into a search are no longer taken as shortcuts. Before, `q` closed the program, `h`
+  hid the sidebar, and `n` and `d` were ignored when searching for a record to reference.
+- `prostore tui`: deleting the last record of a list from its details no longer crashes the next key press.
+- `prostore tui`: following or picking a reference works if the foreign key references another column than the primary
+  key (`references_fields:`). Before, following opened another record or none, and picking stored the wrong value.
+- The search of the web interface and of `prostore tui` finds `%`, `_` and `\` literally. Before, `a_b` also found
+  `axb`.
+- SQLite: a migration no longer aborts with a lost lease if one of its steps holds the write lock for more than a
+  minute, for example a slow backfill.
+- `Prostore.setup` closes its connections if the migration fails.
+- SQLite: a field with a computed default (`:CURRENT_TIMESTAMP`, `SQL.expr(...)`) can be added to a table with rows.
+  Before, the migration failed with "Cannot add a column with non-constant default".
+- Fields of type `Array(UUID)` and `Array(BigDecimal)` compile, as the README says.
+
 ## [0.15.1] - 2026-12-27
 
 ### Fixed

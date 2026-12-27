@@ -65,6 +65,8 @@ module Prostore
         f = current_filter
         @total = @browser.count(t, f)
         @col_names, @rows = @browser.fetch_rows(t, PAGE_SIZE, @page * PAGE_SIZE, f)
+        # There can be fewer rows than before.
+        @cursor = [@cursor, [@rows.size - 1, 0].max].min
       end
 
       private def current_filter : Filter?
@@ -307,7 +309,6 @@ module Prostore
         return unless pk_val
         @browser.delete_row(table, pk, pk_val)
         reload
-        @cursor = [@cursor, [@rows.size - 1, 0].max].min
       end
     end
   end

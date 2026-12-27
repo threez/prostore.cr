@@ -1,5 +1,7 @@
 require "uuid"
+require "uuid/json"
 require "big"
+require "big/json"
 require "json"
 
 module Prostore

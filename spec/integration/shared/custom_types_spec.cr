@@ -12,6 +12,12 @@ private class SCustomUser < Prostore::Model
   field 6, :tag_names, Array(String)
 end
 
+private class SCustomLists < Prostore::Model
+  field 1, :id, Int64, primary: true, auto_increment: true
+  field 2, :tokens, Array(UUID)
+  field 3, :prices, Array(BigDecimal)
+end
+
 BACKENDS.each do |backend|
   describe "#{backend.name}: custom types (ADR-0015)" do
     it "round-trips UUID" do
@@ -79,6 +85,21 @@ BACKENDS.each do |backend|
         reloaded = SCustomUser.find(u.id)
         reloaded.tag_ids.should eq([10, 20, 30])
         reloaded.tag_names.should eq(["alpha", "beta"])
+      end
+    end
+
+    it "round-trips Array(UUID) and Array(BigDecimal)" do
+      backend.with_connection do |conn|
+        Prostore::Migration::Runner.migrate(conn, [SCustomLists] of Prostore::Model.class)
+
+        lists = SCustomLists.allocate
+        lists.tokens = tokens = [UUID.random, UUID.random]
+        lists.prices = prices = [BigDecimal.new("1.50"), BigDecimal.new("12345678901234567890.1")]
+        lists.save
+
+        reloaded = SCustomLists.find(lists.id)
+        reloaded.tokens.should eq(tokens)
+        reloaded.prices.should eq(prices)
       end
     end
   end
