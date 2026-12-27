@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key (`references_fields:`). Before, following opened another record or none, and picking stored the wrong value.
 - The search of the web interface and of `prostore tui` finds `%`, `_` and `\` literally. Before, `a_b` also found
   `axb`.
+- SQLite: a migration no longer aborts with a lost lease if one of its steps holds the write lock for more than a
+  minute, for example a slow backfill.
 
 ## [0.15.1] - 2026-12-27
 

@@ -61,3 +61,22 @@ describe "Prostore::Migration::HeartbeatFiber (SQLite, single-pool)" do
     end
   end
 end
+
+describe "Prostore::Migration::HeartbeatFiber (SQLite, several connections)" do
+  it "keeps the lease while a step holds the write lock" do
+    TestBackend.new("sqlite file", INTEGRATION_SQLITE_FILE_URL.sub("busy_timeout=5000", "busy_timeout=0")).with_connection do |conn|
+      Prostore::Migration::Runner.migrate(conn, [HbModel] of Prostore::Model.class)
+      id = conn.db.query_one("SELECT id FROM prostore_migration ORDER BY id LIMIT 1", as: Int64)
+      Prostore::Migration::Lease.claim(conn.adapter, conn.db, id, "runner-A").should be_true
+      heartbeat = Prostore::Migration::HeartbeatFiber.new(conn, id, "runner-A", interval: 10.milliseconds)
+
+      # Like a backfill whose lambda waits for something.
+      conn.transaction(immediate: true) do
+        heartbeat.start
+        sleep 50.milliseconds
+      end
+      heartbeat.stop
+      heartbeat.lost?.should be_false
+    end
+  end
+end
