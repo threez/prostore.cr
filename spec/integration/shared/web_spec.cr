@@ -200,6 +200,17 @@ BACKENDS.each do |backend|
       end
     end
 
+    it "searches for the characters of a LIKE pattern" do
+      with_items(backend) do |client|
+        ["50%", "500", "a_b", "axb", "c\\d", "cd"].each { |title| add_item(client, title: title) }
+        {"50%25" => "50%", "a_b" => "a_b", "c%5Cd" => "c\\d"}.each do |query, title|
+          rows = client.json("GET", "rows?t=web_item&q=#{query}")
+          titles = rows["rows"].as_a.map(&.["cells"][rows["columns"].as_a.index!("title")])
+          titles.should eq([title])
+        end
+      end
+    end
+
     it "searches with a full-text index" do
       backend.with_connection do |conn|
         Prostore.migrate(conn, [WebNote] of Prostore::Model.class)

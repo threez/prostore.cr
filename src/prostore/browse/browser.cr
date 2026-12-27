@@ -384,9 +384,11 @@ module Prostore
 
       private def contains(filter : Filter, args : Array(::DB::Any)) : String?
         return if filter.term.empty? || filter.columns.empty?
+        pattern = "%#{filter.term.gsub(/[\\%_]/) { |char| "\\#{char}" }}%"
         clauses = filter.columns.map do |column|
-          args << "%#{filter.term}%"
-          "#{@conn.adapter.quote_ident(column)} #{@conn.adapter.like_operator} #{@conn.adapter.placeholder(args.size)}"
+          args << pattern
+          "#{@conn.adapter.quote_ident(column)} #{@conn.adapter.like_operator} " \
+          "#{@conn.adapter.placeholder(args.size)} ESCAPE '\\'"
         end
         "(#{clauses.join(" OR ")})"
       end

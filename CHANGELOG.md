@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prostore tui`: deleting the last record of a list from its details no longer crashes the next key press.
 - `prostore tui`: following or picking a reference works if the foreign key references another column than the primary
   key (`references_fields:`). Before, following opened another record or none, and picking stored the wrong value.
+- The search of the web interface and of `prostore tui` finds `%`, `_` and `\` literally. Before, `a_b` also found
+  `axb`.
 
 ## [0.15.1] - 2026-12-27
 
