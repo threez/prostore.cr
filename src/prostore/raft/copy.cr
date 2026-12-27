@@ -165,7 +165,8 @@ module Prostore
         return SKIPPED if command.base < @next_version
         if command.base > @next_version
           raise Diverged.new("This copy of the database has version #{@next_version}, but the next change is based on " \
-                             "version #{command.base}. Delete the database and the raft log of this node to start again")
+                             "version #{command.base}. Replace the database of " \
+                             "this node with a backup of another one, and delete its raft log")
         end
 
         @lineage = command.lineage

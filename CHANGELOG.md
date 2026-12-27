@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- If a node of a replicated database misses changes, the error `Diverged` advises to use a backup of another node. Before, it
+  said to delete the database, but an empty node is not always accepted. See "From a single instance to a cluster" in the
+  README.
+
 ## [0.15.0] - 2026-12-25
 
 ### Added
