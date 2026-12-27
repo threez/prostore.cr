@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prostore tui`: letters typed into a search are no longer taken as shortcuts. Before, `q` closed the program, `h`
   hid the sidebar, and `n` and `d` were ignored when searching for a record to reference.
 - `prostore tui`: deleting the last record of a list from its details no longer crashes the next key press.
+- `prostore tui`: following or picking a reference works if the foreign key references another column than the primary
+  key (`references_fields:`). Before, following opened another record or none, and picking stored the wrong value.
 
 ## [0.15.1] - 2026-12-27
 

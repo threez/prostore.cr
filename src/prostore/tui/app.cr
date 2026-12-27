@@ -242,7 +242,7 @@ module Prostore
         @fk_picker = ::TUI::Picker(PickerWindow).new(
           picker_window,
           ->(pk : String) {
-            source.set_row_value(col_name, pk)
+            source.set_row_value(col_name, source.referenced_value(col_name, pk))
             @fk_picker = nil
             @runtime.pop
             nil
