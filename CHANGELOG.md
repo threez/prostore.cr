@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Prostore.setup` closes its connections if the migration fails.
 - SQLite: a field with a computed default (`:CURRENT_TIMESTAMP`, `SQL.expr(...)`) can be added to a table with rows.
   Before, the migration failed with "Cannot add a column with non-constant default".
+- Fields of type `Array(UUID)` and `Array(BigDecimal)` compile, as the README says.
 
 ## [0.15.1] - 2026-12-27
 
