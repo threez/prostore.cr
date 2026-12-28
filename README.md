@@ -1459,7 +1459,7 @@ and Crystal >= 1.22. Add it to your `shard.yml`:
 dependencies:
   prometheus:
     github: threez/prometheus.cr
-    version: ~> 0.3.0
+    version: ~> 0.4
 ```
 
 Then load the collector explicitly:
