@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-28
+
+### Changed
+
+- The Prometheus collector is now tested with `prometheus` 0.4. The development dependency allows all later 0.x versions;
+  the library code did not change.
+
 ## [0.16.0] - 2026-12-28
 
 ### Added
