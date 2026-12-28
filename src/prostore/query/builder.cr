@@ -448,9 +448,17 @@ module Prostore
             )
           end
           value.to_s
+        when Int, Float, String
+          # SQLite compares the text.
+          return value if ordered || adapter.orders_decimals? || !decimal?(field)
+          Records.decimal_text(value.to_s) || value
         else
           value
         end
+      end
+
+      private def decimal?(field : String) : Bool
+        T.prostore_schema.fields.any? { |candidate| candidate.name == field && candidate.portable_type == "decimal" }
       end
 
       # Enum members are bound as the wire name for `enum_string` columns and as

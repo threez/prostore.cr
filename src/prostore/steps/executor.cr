@@ -399,6 +399,7 @@ module Prostore
         col_def = Prostore::Adapter::SQLite::DDL.render_column(nullable_without_default(field), table)
         executor.exec("ALTER TABLE #{adapter.quote_ident(table)} ADD COLUMN #{col_def}")
         executor.exec("UPDATE #{adapter.quote_ident(table)} SET #{adapter.quote_ident(field.name)} = (#{field.default_sql})")
+        normalize_decimals(adapter, executor, table, field.name, field.portable_type)
         Drift::SchemaTable.upsert_field(adapter, executor, table, field)
         not_null = Kind::ApplyNotNull.new(table, field.name, field.default_sql) unless field.nullable
         rebuild_sqlite_table(adapter, executor, table, not_null: not_null, default_field: field)
@@ -454,6 +455,21 @@ module Prostore
           "SET #{adapter.quote_ident(step.column_name)} = #{step.sql_expr} " \
           "WHERE #{adapter.quote_ident(step.column_name)} IS NULL"
         )
+        row = Drift::SchemaTable.for_table(adapter, executor, step.table_name).find do |managed|
+          managed.kind == Drift::SchemaTable::KIND_COLUMN && managed.current_name == step.column_name
+        end
+        normalize_decimals(adapter, executor, step.table_name, step.column_name, row.try(&.portable_type))
+      end
+
+      # SQL can produce any text for a decimal, `10` as well as `10.0`.
+      private def normalize_decimals(adapter, executor, table : String, column : String, portable_type : String?) : Nil
+        return unless portable_type == "decimal" && adapter.is_a?(Prostore::Adapter::SQLite::Adapter)
+        Records.normalize_decimals(adapter, executor, table, column)
+      rescue ex : SQLite3::Exception
+        raise ex unless ex.message.try(&.includes?("UNIQUE constraint failed"))
+        raise Prostore::MigrationError.new(
+          "Cannot convert the decimals of #{table}.#{column} to the form `save` writes: two rows have the same " \
+          "number in a unique column, such as `10` and `10.0`. Fix the data and run the migration again.", cause: ex)
       end
 
       private def run_backfill_crystal_lambda(adapter, executor, step : Kind::BackfillCrystalLambda,
@@ -764,6 +780,8 @@ module Prostore
         case adapter
         when Prostore::Adapter::SQLite::Adapter
           rebuild_sqlite_table(adapter, executor, step.table_name, default_field: field)
+          # Rows with the old default, which older versions did not store the way `save` does.
+          normalize_decimals(adapter, executor, step.table_name, field.name, field.portable_type)
         when Prostore::Adapter::Postgres::Adapter
           default = field.default_sql
           executor.exec(
