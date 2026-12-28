@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SQLite: `where(price: 10)`, `where(price: "10")` and `update_all(price: 10)` work with `BigDecimal` fields. Before, they
   missed the rows written by `save`, or wrote a value that `where(price: BigDecimal.new(10))` missed.
 - SQLite: decimals edited in the web interface or `prostore tui` are stored in the same form as by `save`.
+  `21.50` is shown as `21.5` afterwards.
 
 ## [0.15.2] - 2026-12-27
 
