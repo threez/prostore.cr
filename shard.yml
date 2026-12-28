@@ -1,5 +1,5 @@
 name: prostore
-version: 0.16.0
+version: 0.16.1
 
 authors:
   - Vincent Landgraf <vincent@landgrafx.de>
@@ -30,7 +30,7 @@ development_dependencies:
   # Only for src/prostore/prometheus.cr. Needs Crystal 1.22.
   prometheus:
     github: threez/prometheus.cr
-    version: ~> 0.3.0
+    version: ~> 0.4
   # Only for src/prostore/raft.cr
   raft:
     github: threez/raft.cr
