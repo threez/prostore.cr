@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
 ### Added
 
 - `Prostore.normalize_decimals` converts decimals that SQL of your own wrote to a SQLite database, such as `10` instead
