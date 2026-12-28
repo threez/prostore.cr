@@ -288,7 +288,7 @@ test("edits every kind of field", async () => {
   )
   assert.deepEqual(
     [await value("pages"), await value("price"), await value("details"), await value("cover"), await value("notes")],
-    ["121", "21.50", '{"isbn": 9007199254740993}', "00ff", ""],
+    ["121", "21.5", '{"isbn": 9007199254740993}', "00ff", ""],
   )
   assert.match(await value("published_at"), /^1844-10-01 00:00:00/)
   await clickText("Indent", field("details"))

@@ -277,12 +277,16 @@ module Prostore
                     has_default: {{ f[:has_default] }},
                     {% if f[:default_member] %}
                     default_sql: ::Prostore::Records.enum_default_sql({{ f[:default_member] }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }}),
+                    {% elsif f[:portable_type] == "decimal" %}
+                    default_sql: ::Prostore::Records.decimal_default_sql({{ f[:default_sql] }}),
                     {% else %}
                     default_sql: {{ f[:default_sql] }},
                     {% end %}
                     has_backfill: {{ f[:has_backfill] }},
                     {% if f[:backfill_member] %}
                     backfill_sql: ::Prostore::Records.enum_default_sql({{ f[:backfill_member] }}, {{ f[:portable_type] }}, {{ f[:enum_naming] }}),
+                    {% elsif f[:portable_type] == "decimal" %}
+                    backfill_sql: ::Prostore::Records.decimal_default_sql({{ f[:backfill_sql] }}),
                     {% else %}
                     backfill_sql: {{ f[:backfill_sql] }},
                     {% end %}

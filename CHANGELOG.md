@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+### Added
+
+- `Prostore.normalize_decimals` converts decimals that SQL of your own wrote to a SQLite database, such as `10` instead
+  of `10.0`, so that searches find them.
+
+### Changed
+
+- **The next migration changes the default of `BigDecimal` fields** such as `default: 10` or `default: "1.50"`. On SQLite it
+  rebuilds the table and converts its rows (see below), so take a backup first. `CHECK` and other constraints that you
+  added to the table by hand are lost, as in every rebuild. If a unique column has the same number twice, as `10` and `10.0`, the
+  migration stops with an error and changes nothing. On PostgreSQL only the default is set again.
+- Finish a migration that is in progress before you update, and do not run older versions against the database
+  afterwards: they would change the default back.
+
+### Fixed
+
+- SQLite: searches find decimals that a default or a backfill of the database filled in. They were stored as `10` instead
+  of the `10.0` that `save` writes, and SQLite compares the text. Rows of fields that have such a default are converted
+  by the next migration. For others (only a `backfill:`, or a default that was changed since) call
+  `Prostore.normalize_decimals` once.
+- SQLite: `where(price: 10)`, `where(price: "10")` and `update_all(price: 10)` work with `BigDecimal` fields. Before, they
+  missed the rows written by `save`, or wrote a value that `where(price: BigDecimal.new(10))` missed.
+- SQLite: decimals edited in the web interface or `prostore tui` are stored in the same form as by `save`.
+  `21.50` is shown as `21.5` afterwards.
+
 ## [0.15.2] - 2026-12-27
 
 ### Changed

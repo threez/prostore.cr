@@ -79,6 +79,23 @@ module Prostore
     conn
   end
 
+  # SQLite: give all decimals in `models` the text that `save` writes, so that
+  # searches find them. Needed once after SQL of your own wrote decimals such as
+  # `10` instead of `10.0`. Returns the number of changed values. Does nothing on
+  # PostgreSQL, which compares decimals by value.
+  def self.normalize_decimals(models : Array(Prostore::Model.class) = Prostore.models,
+                              conn : Connection = Prostore.default_connection) : Int64
+    return 0_i64 if conn.adapter.orders_decimals?
+    conn.transaction(immediate: true) do
+      models.sum(0_i64) do |model|
+        fields = model.prostore_schema.fields.select { |field| field.portable_type == "decimal" }
+        fields.sum(0_i64) do |field|
+          Records.normalize_decimals(conn.adapter, conn.executor, model.prostore_table_name, field.name)
+        end
+      end
+    end || 0_i64
+  end
+
   # Delete all rows from `models` in reverse FK dependency order (children
   # before parents). Safe for test teardown when foreign_keys=ON.
   def self.delete_all(models : Array(Prostore::Model.class) = Prostore.models,

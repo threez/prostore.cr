@@ -130,6 +130,9 @@ BACKENDS.each do |backend|
         item.tags.should eq([1, 2])
         item.owner_id.should eq(owner.to_i64)
 
+        whole = add_item(client, price: "10").to_i64
+        WebItem.where(price: BigDecimal.new(10)).pluck(:id, as: Int64).should eq([whole])
+
         # What is shown can be saved again as it is.
         shown = client.json("GET", "row?t=web_item&k=#{id}")
         shown["label"].should eq("first")

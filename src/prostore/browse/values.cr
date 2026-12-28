@@ -102,7 +102,7 @@ module Prostore
         elsif ColumnTypes.float?(portable, type)
           text.to_f64?.try { |number| number if number.finite? } || raise Invalid.new("invalid number")
         elsif ColumnTypes.decimal?(portable, type)
-          convert_decimal(text)
+          convert_decimal(text, portable, type)
         elsif ColumnTypes.time?(portable, type)
           convert_time(text, portable, type)
         elsif ColumnTypes.uuid?(portable, type)
@@ -130,10 +130,12 @@ module Prostore
         number
       end
 
-      # Kept as text, which has no limit on the number of digits.
-      private def convert_decimal(text : String) : String
+      # Kept as text, which has no limit on the number of digits. In prostore's
+      # own columns on SQLite it is the text that `save` writes.
+      private def convert_decimal(text : String, portable : String?, type : String) : String
         text.matches?(/\A[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d{1,4})?\z/) || raise Invalid.new("invalid decimal")
-        text
+        return text unless portable && type.upcase == "TEXT"
+        Records.decimal_text(text) || raise Invalid.new("invalid decimal")
       end
 
       # Only prostore's own columns have a known format. In others a time stays

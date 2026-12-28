@@ -97,6 +97,64 @@ module Prostore
         raise ::Prostore::Error.new("no #{T} member is stored as #{wire.inspect}")
     end
 
+    # ---- The text of decimals (ADR-0015) -----------------------------------
+
+    # SQLite compares decimals as text, so equal values need the same text. That
+    # is what `save` writes, the text of `BigDecimal#to_s`: `10.0`, not `10` or
+    # `10.00`. Nil if *text* is not a number.
+    def decimal_text(text : String) : String?
+      ::BigDecimal.new(text).to_s
+    rescue ::InvalidBigDecimalException | ArgumentError | OverflowError
+      nil
+    end
+
+    # A literal SQLite stores with the text of `decimal_text`. It has at most 15
+    # digits, which a floating-point number keeps.
+    private EXACT_DECIMAL = /\A-?(?=[\d.]{3,16}\z)(?:0\.0{0,3}[1-9]\d*|[1-9]\d*\.\d+)\z/
+
+    # The SQL of a `default:` or `backfill:` of a decimal field. Only a literal
+    # is changed, and only if SQLite would store another text than `save`.
+    def decimal_default_sql(sql : String?) : String?
+      return if sql.nil?
+      text = sql.lchop('\'').rchop('\'') if sql.starts_with?('\'') && sql.ends_with?('\'')
+      canonical = decimal_text(text || sql)
+      return sql if canonical.nil? || canonical == text || (canonical == sql && sql.matches?(EXACT_DECIMAL))
+      "'#{canonical}'"
+    end
+
+    # Give the decimals of a SQLite column the text that `save` writes. Returns
+    # the number of changed rows. Text that is not a number stays as it is.
+    def normalize_decimals(adapter : Adapter::Base, executor : Adapter::Base::Executor, table : String, column : String,
+                           chunk_size : Int32 = DEFAULT_CHUNK_SIZE) : Int64
+      table_quoted, column_quoted = adapter.quote_ident(table), adapter.quote_ident(column)
+      changed = 0_i64
+      last = nil.as(Int64?)
+      loop do
+        first = nil.as(Int64?)
+        size = 0
+        texts = Set(String).new
+        args = [] of ::DB::Any
+        args << last if last
+        args << chunk_size
+        executor.query_each(
+          "SELECT rowid, CAST(#{column_quoted} AS TEXT) FROM #{table_quoted} WHERE #{column_quoted} IS NOT NULL " \
+          "#{"AND rowid > ? " if last}ORDER BY rowid LIMIT ?", args: args) do |rs|
+          last = rs.read(Int64)
+          first ||= last
+          texts << rs.read(String)
+          size += 1
+        end
+        texts.each do |text|
+          canonical = decimal_text(text)
+          next if canonical.nil? || canonical == text
+          changed += executor.exec(
+            "UPDATE #{table_quoted} SET #{column_quoted} = ? WHERE #{column_quoted} = ? AND rowid BETWEEN ? AND ?",
+            canonical, text, first, last).rows_affected
+        end
+        return changed if size < chunk_size
+      end
+    end
+
     # ---- Type coercion at row-read time -----------------------------------
     #
     # SQLite returns these custom types as `String`/`Bytes`/`Nil`; Postgres

@@ -333,6 +333,15 @@ backend-specific DDL. Nullable types are declared by appending `?`.
 `Time` on PostgreSQL is `TIMESTAMP WITH TIME ZONE` (`timestamptz`). Crystal's
 `Time` is always UTC.
 
+SQLite compares decimals as text, so prostore always writes the same text for the same
+number: `10.0`, not `10` or `10.00`. SQL of your own must do the same (`update_all(price:
+SQL.expr("price * 2"))`, `INSERT` statements, imports), or searches miss these rows. To
+convert them afterwards:
+
+```crystal
+Prostore.normalize_decimals([Product] of Prostore::Model.class) # => number of changed values
+```
+
 Array types use JSONB on PostgreSQL and JSON-encoded TEXT on SQLite. Native
 PostgreSQL arrays (e.g., `INTEGER[]`) are not used — JSONB provides a uniform IO
 path across both backends.
